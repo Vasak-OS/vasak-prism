@@ -1,7 +1,7 @@
 {
   "name": "vasak-prism",
   "private": true,
-  "version": "0.16.4",
+  "version": "0.16.5",
   "type": "module",
   "scripts": {
     "dev": "bunx --bun vite",
