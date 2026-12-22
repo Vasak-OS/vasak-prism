@@ -47,7 +47,8 @@ function fromProvider(
 		| 'completar'
 		| 'configuracion'
 		| 'ventana'
-		| 'archivo',
+		| 'archivo'
+		| 'proceso',
 	id: string
 ) {
 	return {
@@ -399,6 +400,13 @@ describe('el teclado', () => {
 				comando: 'abrir',
 				key: 'destino',
 				expected: '/home/pato/notas.md',
+			},
+			{
+				// El `id` de la fila es el PID: va tal cual al backend, que lo parsea.
+				row: fromProvider('proceso', '4242'),
+				comando: 'matar_proceso',
+				key: 'pid',
+				expected: '4242',
 			},
 		];
 

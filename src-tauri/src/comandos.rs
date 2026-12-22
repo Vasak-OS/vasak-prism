@@ -51,6 +51,10 @@ pub struct Estado {
     pub escaneos: crate::proveedores::archivos::escaneo::Escaneos,
     /// Las ventanas abiertas, preguntadas al escritorio cada tanto.
     pub ventanas: Mutex<crate::proveedores::ventanas::Cache>,
+    /// Los procesos del sistema, recorridos de `/proc` cada tanto. Como las
+    /// ventanas: leer `/proc` en cada tecla sería cientos de archivos por letra,
+    /// y lo que corre no cambia en medio de una palabra.
+    pub procesos: Mutex<crate::proveedores::procesos::Cache>,
     /// Las secciones de la configuración, leídas una vez al arrancar.
     ///
     /// No cambian mientras la sesión vive: las publica el paquete de
@@ -96,6 +100,14 @@ pub fn buscar(
     limite: Option<usize>,
 ) -> Vec<Resultado> {
     let limite = limite.unwrap_or(LIMITE).min(LIMITE);
+
+    // El prefijo de procesos va primero porque su proveedor lee el sistema y
+    // necesita la caché del estado: por eso no está en `por_prefijo`, que es
+    // puro. Igual que los otros prefijos, manda y no mezcla nada abajo.
+    if let Some(resto) = crate::proveedores::procesos::desprefijar(&estado.prefijos, &consulta) {
+        let mut cache = estado.procesos.lock().unwrap_or_else(|e| e.into_inner());
+        return crate::proveedores::procesos::responder(resto, &mut cache, limite);
+    }
 
     // Un prefijo manda: es una elección explícita de quien escribe, y mezclar
     // aplicaciones ahí abajo sería ruido.
@@ -239,6 +251,21 @@ pub fn buscar(
 #[tauri::command]
 pub fn presentar_ventana(id: String) -> Result<(), String> {
     crate::proveedores::ventanas::presentar(&id)
+}
+
+/// Le manda `SIGTERM` al proceso que se eligió cerrar.
+///
+/// El PID llega como texto —es el `id` de la fila— y se parsea acá: un `id` que
+/// no es un número no cierra nada, y conviene que el error lo diga en vez de
+/// que la conversión falle muda. El resto —permisos, que ya no exista— lo
+/// cuenta `procesos::matar` con el errno (decisión 2 del taller: nunca roto).
+#[tauri::command]
+pub fn matar_proceso(pid: String) -> Result<(), String> {
+    let pid = pid
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| format!("«{pid}» no es un número de proceso"))?;
+    crate::proveedores::procesos::matar(pid)
 }
 
 /// Abre la configuración en una sección.

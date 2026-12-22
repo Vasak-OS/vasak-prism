@@ -16,7 +16,7 @@ ventana:
   cerrar: Cerrar
 lanzador:
   escribi: Escribí para buscar
-  prefijos: "f archivos · w ventanas · a aplicaciones · > comando · ? web · : emoji"
+  prefijos: "f archivos · w ventanas · a aplicaciones · > comando · ? web · : emoji · ! procesos"
   copiar: Enter copia el resultado
   cotizacionDel: "Cotización del {0}"
   horaEn: "Hora en {0}"
@@ -25,4 +25,6 @@ lanzador:
   ejecutar: Enter ejecuta el comando
   enLaConfiguracion: En la configuración
   ventanaAbierta: Ventana abierta
+  cerrarProceso: "Enter cierra el proceso (PID {0})"
+  liberarPuerto: "Escucha en el puerto {0} · Enter lo cierra"
   nada: No hay nada con ese nombre

@@ -107,6 +107,8 @@ pub enum Origen {
     Ventana,
     /// Un archivo del índice, que se abre con lo que corresponda.
     Archivo,
+    /// Un proceso del sistema, que se cierra con una señal.
+    Proceso,
     /// No hace nada al elegirlo: completa el campo de búsqueda. Es para cuando
     /// lo que se escribió todavía no alcanza —un bang a medias— y ofrecerle a
     /// alguien que siga escribiendo es más útil que no ofrecerle nada.

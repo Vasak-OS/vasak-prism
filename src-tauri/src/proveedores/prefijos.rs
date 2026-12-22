@@ -25,11 +25,11 @@
 
 use super::Acotado;
 
-/// Los seis prefijos del lanzador.
+/// Los siete prefijos del lanzador.
 ///
-/// Tres toman la consulta entera (`shell`, `web`, `emoji`) y tres acotan con
-/// una letra y un espacio (`apps`, `archivos`, `ventanas`). Es `Copy`: seis
-/// `char` no pesan, y el estado del lanzador lo lleva por valor.
+/// Cuatro toman la consulta entera (`shell`, `web`, `emoji`, `procesos`) y tres
+/// acotan con una letra y un espacio (`apps`, `archivos`, `ventanas`). Es
+/// `Copy`: siete `char` no pesan, y el estado del lanzador lo lleva por valor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prefijos {
     /// Toma la consulta entera y la manda a la shell. De fábrica, `>`.
@@ -44,6 +44,12 @@ pub struct Prefijos {
     pub archivos: char,
     /// Acota a las ventanas. De fábrica, `w`.
     pub ventanas: char,
+    /// Toma la consulta entera y busca procesos y puertos para cerrarlos. De
+    /// fábrica, `!`: un símbolo, no una letra —una letra de un carácter
+    /// atraparía el principio de cualquier palabra que empiece con ella—, y
+    /// libre entre los que ya se usan (`>`, `?`, `:`, `=`). Como la shell, cierra
+    /// algo al elegirlo, así que va detrás de un prefijo explícito.
+    pub procesos: char,
 }
 
 impl Default for Prefijos {
@@ -63,6 +69,7 @@ impl Prefijos {
             apps: 'a',
             archivos: 'f',
             ventanas: 'w',
+            procesos: '!',
         }
     }
 
@@ -79,17 +86,19 @@ impl Prefijos {
         ]
     }
 
-    /// Los tres que toman la consulta entera, en el orden en que los prueba
-    /// `por_prefijo`.
-    pub fn de_un_caracter(&self) -> [char; 3] {
-        [self.shell, self.web, self.emoji]
+    /// Los que toman la consulta entera. Los tres primeros los prueba
+    /// `por_prefijo` en este orden; el de procesos lo atiende `comandos::buscar`
+    /// aparte, pero está acá para que la ayuda lo nombre y la regla de choque lo
+    /// cuente.
+    pub fn de_un_caracter(&self) -> [char; 4] {
+        [self.shell, self.web, self.emoji, self.procesos]
     }
 
-    /// Los seis con su clave, para la regla de choque y los mensajes de error.
+    /// Los siete con su clave, para la regla de choque y los mensajes de error.
     ///
     /// Las claves son las de `vasak.conf` (en inglés): así el mensaje nombra la
     /// clave que hay que corregir y no un sinónimo interno.
-    fn con_clave(&self) -> [(&'static str, char); 6] {
+    fn con_clave(&self) -> [(&'static str, char); 7] {
         [
             ("shell", self.shell),
             ("web", self.web),
@@ -97,6 +106,7 @@ impl Prefijos {
             ("apps", self.apps),
             ("files", self.archivos),
             ("windows", self.ventanas),
+            ("kill", self.procesos),
         ]
     }
 
@@ -164,13 +174,14 @@ impl Prefijos {
             });
         };
 
-        let campos: [(&'static str, &mut char); 6] = [
+        let campos: [(&'static str, &mut char); 7] = [
             ("shell", &mut prefijos.shell),
             ("web", &mut prefijos.web),
             ("emoji", &mut prefijos.emoji),
             ("apps", &mut prefijos.apps),
             ("files", &mut prefijos.archivos),
             ("windows", &mut prefijos.ventanas),
+            ("kill", &mut prefijos.procesos),
         ];
 
         for (clave, destino) in campos {
@@ -349,6 +360,7 @@ mod tests {
             apps: 'x',
             archivos: 'y',
             ventanas: 'z',
+            procesos: '#',
         }
     }
 
@@ -367,7 +379,9 @@ mod tests {
     #[test]
     fn los_de_fabrica_son_los_de_siempre() {
         let p = Prefijos::por_defecto();
-        assert_eq!(p.de_un_caracter(), ['>', '?', ':']);
+        // `!` entró con el proveedor de procesos; los otros tres son los de
+        // siempre.
+        assert_eq!(p.de_un_caracter(), ['>', '?', ':', '!']);
         assert_eq!(
             p.acotan().map(|(letra, _)| letra),
             ['a', 'f', 'w'],
@@ -489,10 +503,65 @@ mod tests {
     }
 
     #[test]
-    fn un_override_completo_cambia_los_seis() {
+    fn el_prefijo_de_procesos_es_la_exclamacion_de_fabrica() {
+        assert_eq!(Prefijos::por_defecto().procesos, '!');
+    }
+
+    #[test]
+    fn la_clave_kill_cambia_solo_el_prefijo_de_procesos() {
+        let conf = json!({ "launcher": { "prefixes": { "kill": "k" } } });
+        let esperado = Prefijos {
+            procesos: 'k',
+            ..Prefijos::por_defecto()
+        };
+        assert_eq!(Prefijos::desde_vasak_conf(&conf), Ok(esperado));
+    }
+
+    #[test]
+    fn el_prefijo_de_procesos_choca_con_uno_de_consulta_entera() {
+        let p = Prefijos {
+            procesos: '>',
+            ..Prefijos::por_defecto()
+        };
+        match p.validar() {
+            Err(Choque::Colision { uno, otro, .. }) => {
+                let claves = [uno, otro];
+                assert!(claves.contains(&"kill"), "{claves:?}");
+                assert!(claves.contains(&"shell"), "{claves:?}");
+            }
+            otro => panic!("tenía que chocar kill con shell, y dio {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn el_prefijo_de_procesos_choca_con_una_letra_que_acota() {
+        let p = Prefijos {
+            procesos: 'W',
+            ..Prefijos::por_defecto()
+        };
+        assert!(p.validar().is_err(), "kill = W choca con windows = w");
+    }
+
+    #[test]
+    fn la_exclamacion_de_fabrica_choca_con_otro_que_la_pida() {
+        // Ponerle `!` a la shell choca con el `kill` de fábrica: la config se
+        // descarta entera en vez de dejar dos proveedores con el mismo prefijo.
+        let conf = json!({ "launcher": { "prefixes": { "shell": "!" } } });
+        assert!(Prefijos::desde_vasak_conf(&conf).is_err());
+    }
+
+    #[test]
+    fn una_clave_kill_invalida_nombra_la_clave() {
+        let conf = json!({ "launcher": { "prefixes": { "kill": "" } } });
+        let mensaje = Prefijos::desde_vasak_conf(&conf).unwrap_err().to_string();
+        assert!(mensaje.contains("kill"), "{mensaje}");
+    }
+
+    #[test]
+    fn un_override_completo_cambia_los_siete() {
         let conf = json!({ "launcher": { "prefixes": {
             "shell": "/", "web": "!", "emoji": ";",
-            "apps": "x", "files": "y", "windows": "z"
+            "apps": "x", "files": "y", "windows": "z", "kill": "#"
         } } });
         assert_eq!(Prefijos::desde_vasak_conf(&conf), Ok(otro_juego()));
     }
@@ -589,8 +658,10 @@ mod tests {
 
     #[test]
     fn un_signo_imprimible_sigue_siendo_valido_como_prefijo() {
-        let conf = json!({ "launcher": { "prefixes": { "shell": "!" } } });
-        assert_eq!(Prefijos::desde_vasak_conf(&conf).unwrap().shell, '!');
+        // `/` y no `!`: `!` es el prefijo de fábrica de `kill`, así que ponérselo
+        // a la shell sería un choque, no un prefijo válido.
+        let conf = json!({ "launcher": { "prefixes": { "shell": "/" } } });
+        assert_eq!(Prefijos::desde_vasak_conf(&conf).unwrap().shell, '/');
     }
 
     // --- Fix: el `=` de la calculadora está reservado ------------------------
