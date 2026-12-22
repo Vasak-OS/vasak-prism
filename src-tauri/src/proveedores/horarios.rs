@@ -238,10 +238,7 @@ fn zona(nombre: &str) -> Option<(Tz, String)> {
     }
 
     // `Asia/Tokyo`, `America/Argentina/Buenos_Aires`: lo que la tabla no nombra.
-    limpio
-        .parse::<Tz>()
-        .ok()
-        .map(|tz| (tz, limpio.to_string()))
+    limpio.parse::<Tz>().ok().map(|tz| (tz, limpio.to_string()))
 }
 
 /// Lee una hora de reloj de un solo token: «3pm», «3:30pm», «15:00», «15».
@@ -481,5 +478,543 @@ fn en_fila(resuelta: Resuelta) -> Resultado {
         icono: Some(ICONO.to_string()),
         puntaje: PUNTAJE,
         origen: Origen::Calculo,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalogo::aplicacion::Origen;
+
+    /// Un instante fijo en UTC: las pruebas no dependen del reloj real.
+    fn utc(anio: i32, mes: u32, dia: u32, hora: u32, minuto: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(anio, mes, dia, hora, minuto, 0)
+            .unwrap()
+    }
+
+    /// Mediodía UTC de un día de verano del hemisferio norte (Londres en BST,
+    /// Nueva York en EDT).
+    fn verano() -> DateTime<Utc> {
+        utc(2026, 7, 15, 12, 0)
+    }
+
+    /// Mediodía UTC de un día de invierno del hemisferio norte (Londres en GMT,
+    /// Nueva York en EST).
+    fn invierno() -> DateTime<Utc> {
+        utc(2026, 1, 15, 12, 0)
+    }
+
+    /// Resuelve contra la zona local UTC, que hace las cuentas fáciles de leer.
+    fn r(consulta: &str, forzada: bool, ahora: DateTime<Utc>) -> Option<Resuelta> {
+        resolver(consulta, forzada, ahora, Tz::UTC)
+    }
+
+    fn hora_de(consulta: &str, ahora: DateTime<Utc>) -> (String, i64) {
+        let resuelta = r(consulta, false, ahora)
+            .unwrap_or_else(|| panic!("«{consulta}» debería ser una consulta de hora"));
+        (resuelta.hora, resuelta.dia)
+    }
+
+    fn zona_de(nombre: &str) -> Option<(Tz, String)> {
+        zona(nombre)
+    }
+
+    // ---- Zonas ----------------------------------------------------------
+
+    #[test]
+    fn una_ciudad_se_reconoce_con_su_nombre_para_mostrar() {
+        assert_eq!(
+            zona_de("tokyo"),
+            Some((Tz::Asia__Tokyo, "Tokio".to_string()))
+        );
+        assert_eq!(
+            zona_de("londres"),
+            Some((Tz::Europe__London, "Londres".to_string()))
+        );
+    }
+
+    #[test]
+    fn un_pais_y_una_abreviatura_llevan_a_la_misma_zona_que_la_ciudad() {
+        assert_eq!(zona_de("japon").unwrap().0, Tz::Asia__Tokyo);
+        assert_eq!(zona_de("jst").unwrap().0, Tz::Asia__Tokyo);
+        assert_eq!(zona_de("est").unwrap().0, Tz::America__New_York);
+        assert_eq!(
+            zona_de("argentina").unwrap().0,
+            zona_de("baires").unwrap().0
+        );
+    }
+
+    #[test]
+    fn la_zona_no_distingue_mayusculas() {
+        assert_eq!(zona_de("TOKYO").unwrap().0, Tz::Asia__Tokyo);
+        assert_eq!(zona_de("Utc").unwrap().0, Tz::UTC);
+        assert_eq!(zona_de("  Londres ").unwrap().0, Tz::Europe__London);
+    }
+
+    #[test]
+    fn una_zona_de_varias_palabras_se_reconoce() {
+        assert_eq!(zona_de("nueva york").unwrap().0, Tz::America__New_York);
+        assert_eq!(zona_de("san pablo").unwrap().0, Tz::America__Sao_Paulo);
+        assert_eq!(
+            zona_de("buenos aires").unwrap().0,
+            Tz::America__Argentina__Buenos_Aires
+        );
+    }
+
+    #[test]
+    fn la_notacion_iana_cruda_es_la_salida_de_escape() {
+        assert_eq!(
+            zona_de("Asia/Tokyo"),
+            Some((Tz::Asia__Tokyo, "Asia/Tokyo".to_string()))
+        );
+        // Una zona que la tabla no nombra igual se puede escribir.
+        assert_eq!(
+            zona_de("Africa/Cairo"),
+            Some((Tz::Africa__Cairo, "Africa/Cairo".to_string()))
+        );
+    }
+
+    #[test]
+    fn lo_que_no_es_una_zona_no_se_reconoce() {
+        assert_eq!(zona_de("narnia"), None);
+        assert_eq!(zona_de(""), None);
+        assert_eq!(zona_de("Mars/Olympus"), None);
+        // Palabras sueltas que podrían ser una moneda no se leen como zona.
+        assert_eq!(zona_de("eur"), None);
+        assert_eq!(zona_de("real"), None);
+    }
+
+    // ---- Lectura de la hora ----------------------------------------------
+
+    fn reloj(h: u32, m: u32) -> Hora {
+        Hora::Reloj(NaiveTime::from_hms_opt(h, m, 0).unwrap())
+    }
+
+    #[test]
+    fn las_palabras_de_hora_se_leen_en_los_dos_idiomas() {
+        assert_eq!(leer_hora(&["ahora"]), Some((Hora::Ahora, 1)));
+        assert_eq!(leer_hora(&["NOW"]), Some((Hora::Ahora, 1)));
+        assert_eq!(leer_hora(&["mediodia"]), Some((reloj(12, 0), 1)));
+        assert_eq!(leer_hora(&["mediodía"]), Some((reloj(12, 0), 1)));
+        assert_eq!(leer_hora(&["noon"]), Some((reloj(12, 0), 1)));
+        assert_eq!(leer_hora(&["medianoche"]), Some((reloj(0, 0), 1)));
+        assert_eq!(leer_hora(&["midnight"]), Some((reloj(0, 0), 1)));
+    }
+
+    #[test]
+    fn un_token_de_reloj_se_lee_con_y_sin_am_pm() {
+        assert_eq!(leer_hora(&["3pm"]), Some((reloj(15, 0), 1)));
+        assert_eq!(leer_hora(&["9am"]), Some((reloj(9, 0), 1)));
+        assert_eq!(leer_hora(&["3:30pm"]), Some((reloj(15, 30), 1)));
+        assert_eq!(leer_hora(&["15:00"]), Some((reloj(15, 0), 1)));
+        assert_eq!(leer_hora(&["15"]), Some((reloj(15, 0), 1)));
+        assert_eq!(leer_hora(&["07:45"]), Some((reloj(7, 45), 1)));
+    }
+
+    #[test]
+    fn las_doce_dan_la_vuelta_del_am_pm() {
+        assert_eq!(leer_hora(&["12am"]), Some((reloj(0, 0), 1)));
+        assert_eq!(leer_hora(&["12pm"]), Some((reloj(12, 0), 1)));
+        assert_eq!(leer_hora(&["12:30am"]), Some((reloj(0, 30), 1)));
+        assert_eq!(leer_hora(&["12:30pm"]), Some((reloj(12, 30), 1)));
+        assert_eq!(leer_hora(&["1pm"]), Some((reloj(13, 0), 1)));
+        assert_eq!(leer_hora(&["11pm"]), Some((reloj(23, 0), 1)));
+    }
+
+    #[test]
+    fn una_hora_imposible_no_se_lee() {
+        assert_eq!(leer_hora(&["13pm"]), None);
+        assert_eq!(leer_hora(&["0am"]), None);
+        assert_eq!(leer_hora(&["25:00"]), None);
+        assert_eq!(leer_hora(&["12:60"]), None);
+        assert_eq!(leer_hora(&["pm"]), None);
+        assert_eq!(leer_hora(&["tokyo"]), None);
+        assert_eq!(leer_hora(&[]), None);
+    }
+
+    #[test]
+    fn la_hora_con_am_pm_separado_ocupa_dos_tokens() {
+        assert_eq!(leer_hora(&["3", "pm", "tokyo"]), Some((reloj(15, 0), 2)));
+        assert_eq!(leer_hora(&["9", "AM"]), Some((reloj(9, 0), 2)));
+        // Sin el sufijo, el «3» son las tres de la mañana y ocupa un token.
+        assert_eq!(leer_hora(&["3", "tokyo"]), Some((reloj(3, 0), 1)));
+    }
+
+    // ---- Qué es y qué no es una consulta de hora -------------------------
+
+    #[test]
+    fn lo_que_no_es_una_consulta_de_hora_sigue_su_camino() {
+        assert_eq!(r("firefox", false, verano()), None);
+        assert_eq!(r("2+2", false, verano()), None);
+        assert_eq!(r("2+2", true, verano()), None);
+        assert_eq!(r("", false, verano()), None);
+        assert_eq!(r("   ", true, verano()), None);
+        // Una moneda no es una zona.
+        assert_eq!(r("100 usd a eur", false, verano()), None);
+        // Una unidad no es una hora.
+        assert_eq!(r("3 pulgadas a cm", false, verano()), None);
+        assert_eq!(r("3 pulgadas a cm", true, verano()), None);
+    }
+
+    #[test]
+    fn ahora_a_secas_solo_contesta_con_el_igual() {
+        assert_eq!(r("ahora", false, verano()), None);
+        assert_eq!(r("now", false, verano()), None);
+
+        let resuelta = r("ahora", true, verano()).expect("=ahora contesta");
+        assert_eq!(resuelta.hora, "12:00");
+        assert_eq!(resuelta.dia, 0);
+        assert_eq!(resuelta.destino, Destino::Local);
+    }
+
+    #[test]
+    fn una_hora_sola_sin_zona_no_es_una_conversion() {
+        assert_eq!(r("15:00", false, verano()), None);
+        assert_eq!(r("15:00", true, verano()), None);
+        assert_eq!(r("3pm", true, verano()), None);
+        assert_eq!(r("mediodia", true, verano()), None);
+    }
+
+    #[test]
+    fn nombrando_la_zona_contesta_sin_el_igual() {
+        assert!(r("ahora en tokyo", false, verano()).is_some());
+        assert!(r("3pm tokyo a londres", false, verano()).is_some());
+        assert!(r("3pm tokyo", false, verano()).is_some());
+    }
+
+    #[test]
+    fn una_zona_inexistente_no_da_fila() {
+        assert_eq!(r("ahora en narnia", false, verano()), None);
+        assert_eq!(r("3pm narnia a londres", false, verano()), None);
+        assert_eq!(r("3pm tokyo a narnia", false, verano()), None);
+        assert_eq!(r("3pm narnia", false, verano()), None);
+        // El enlace sin destino.
+        assert_eq!(r("ahora en", false, verano()), None);
+        assert_eq!(r("3pm tokyo a", false, verano()), None);
+    }
+
+    #[test]
+    fn una_hora_imposible_en_la_consulta_no_da_fila() {
+        assert_eq!(r("13pm utc a tokyo", false, verano()), None);
+        assert_eq!(r("25:00 utc a tokyo", false, verano()), None);
+        assert_eq!(r("12:75 utc a tokyo", false, verano()), None);
+    }
+
+    // ---- Los enlaces ------------------------------------------------------
+
+    #[test]
+    fn los_cuatro_enlaces_dan_lo_mismo() {
+        let esperado = hora_de("3pm tokyo a londres", verano());
+        assert_eq!(hora_de("3pm tokyo to londres", verano()), esperado);
+        assert_eq!(hora_de("3pm tokyo en londres", verano()), esperado);
+        assert_eq!(hora_de("3pm tokyo in londres", verano()), esperado);
+        assert_eq!(hora_de("3pm TOKYO A londres", verano()), esperado);
+
+        let ahora = hora_de("ahora en tokyo", verano());
+        assert_eq!(hora_de("now in tokyo", verano()), ahora);
+        assert_eq!(hora_de("ahora a tokyo", verano()), ahora);
+        assert_eq!(hora_de("now to tokyo", verano()), ahora);
+    }
+
+    // ---- Conversión, con horario de verano --------------------------------
+
+    #[test]
+    fn la_hora_actual_en_una_zona_se_convierte_desde_el_instante() {
+        // 12:00 UTC: Tokio (+9) es 21:00, Buenos Aires (-3) es 09:00.
+        assert_eq!(
+            hora_de("ahora en tokyo", verano()),
+            ("21:00".to_string(), 0)
+        );
+        assert_eq!(
+            hora_de("ahora en buenos aires", verano()),
+            ("09:00".to_string(), 0)
+        );
+        assert_eq!(hora_de("now in utc", verano()), ("12:00".to_string(), 0));
+    }
+
+    #[test]
+    fn londres_cambia_de_hora_entre_verano_e_invierno() {
+        assert_eq!(hora_de("ahora en londres", verano()).0, "13:00"); // BST
+        assert_eq!(hora_de("ahora en londres", invierno()).0, "12:00"); // GMT
+        assert_eq!(hora_de("now in london", verano()).0, "13:00");
+    }
+
+    #[test]
+    fn nueva_york_cambia_de_hora_entre_verano_e_invierno() {
+        assert_eq!(hora_de("ahora en nueva york", verano()).0, "08:00"); // EDT
+        assert_eq!(hora_de("ahora en nueva york", invierno()).0, "07:00"); // EST
+                                                                           // Tokio no tiene horario de verano: no se mueve.
+        assert_eq!(hora_de("ahora en tokyo", verano()).0, "21:00");
+        assert_eq!(hora_de("ahora en tokyo", invierno()).0, "21:00");
+    }
+
+    #[test]
+    fn convertir_una_hora_entre_zonas_respeta_el_horario_de_verano() {
+        // 15:00 en Tokio son las 06:00 UTC todo el año.
+        assert_eq!(
+            hora_de("3pm tokyo a londres", verano()),
+            ("07:00".to_string(), 0)
+        ); // BST
+        assert_eq!(
+            hora_de("3pm tokyo a londres", invierno()),
+            ("06:00".to_string(), 0)
+        ); // GMT
+        assert_eq!(
+            hora_de("3pm tokyo a nueva york", verano()),
+            ("02:00".to_string(), 0)
+        ); // EDT
+        assert_eq!(
+            hora_de("3pm tokyo a nueva york", invierno()),
+            ("01:00".to_string(), 0)
+        ); // EST
+    }
+
+    #[test]
+    fn la_abreviatura_est_sigue_la_zona_y_no_un_offset_fijo() {
+        // «est» es la zona de Nueva York: en julio rige EDT.
+        assert_eq!(hora_de("15:00 UTC a EST", verano()).0, "11:00");
+        assert_eq!(hora_de("15:00 UTC a EST", invierno()).0, "10:00");
+    }
+
+    #[test]
+    fn la_hora_con_dos_tokens_da_lo_mismo_que_pegada() {
+        assert_eq!(
+            hora_de("3 pm tokyo a londres", verano()),
+            hora_de("3pm tokyo a londres", verano())
+        );
+        assert_eq!(hora_de("3 pm tokyo a londres", verano()).0, "07:00");
+        assert_eq!(
+            hora_de("3:30 pm utc a tokyo", verano()),
+            ("00:30".to_string(), 1)
+        );
+    }
+
+    #[test]
+    fn la_hora_con_minutos_y_las_horas_con_nombre_se_convierten() {
+        assert_eq!(
+            hora_de("3:30pm utc a tokyo", verano()),
+            ("00:30".to_string(), 1)
+        );
+        assert_eq!(hora_de("mediodia tokyo a utc", verano()).0, "03:00");
+        assert_eq!(hora_de("noon utc a tokyo", verano()).0, "21:00");
+        assert_eq!(hora_de("medianoche utc a tokyo", verano()).0, "09:00");
+        assert_eq!(hora_de("midnight utc a tokyo", verano()).0, "09:00");
+        assert_eq!(hora_de("12am utc a tokyo", verano()).0, "09:00");
+        assert_eq!(hora_de("12pm utc a tokyo", verano()).0, "21:00");
+    }
+
+    #[test]
+    fn el_origen_sin_nombrar_es_la_zona_local() {
+        // «3pm a tokyo» con el sistema en Londres: 15:00 BST son 14:00 UTC, 23:00 en Tokio.
+        let resuelta = resolver("3pm a tokyo", false, verano(), Tz::Europe__London).unwrap();
+        assert_eq!(resuelta.hora, "23:00");
+        assert_eq!(resuelta.dia, 0);
+        assert_eq!(resuelta.destino, Destino::Zona("Tokio".to_string()));
+    }
+
+    #[test]
+    fn el_destino_sin_nombrar_es_la_zona_local() {
+        // 15:00 en Tokio son las 06:00 UTC: con el sistema en Nueva York (EDT), 02:00.
+        let resuelta = resolver("3pm tokyo", false, verano(), Tz::America__New_York).unwrap();
+        assert_eq!(resuelta.hora, "02:00");
+        assert_eq!(resuelta.dia, 0);
+        assert_eq!(resuelta.destino, Destino::Local);
+
+        // El mismo caso en invierno (EST) da otra hora.
+        let invernal = resolver("3pm tokyo", false, invierno(), Tz::America__New_York).unwrap();
+        assert_eq!(invernal.hora, "01:00");
+    }
+
+    #[test]
+    fn ahora_forzado_es_la_hora_local() {
+        let resuelta = resolver("ahora", true, verano(), Tz::Europe__London).unwrap();
+        assert_eq!(resuelta.hora, "13:00");
+        assert_eq!(resuelta.destino, Destino::Local);
+    }
+
+    #[test]
+    fn la_notacion_iana_se_convierte_y_se_rotula_tal_cual() {
+        let resuelta = r("ahora en Asia/Tokyo", false, verano()).unwrap();
+        assert_eq!(resuelta.hora, "21:00");
+        assert_eq!(resuelta.destino, Destino::Zona("Asia/Tokyo".to_string()));
+
+        let resuelta = r("15:00 utc a America/New_York", false, verano()).unwrap();
+        assert_eq!(resuelta.hora, "11:00");
+        assert_eq!(
+            resuelta.destino,
+            Destino::Zona("America/New_York".to_string())
+        );
+    }
+
+    #[test]
+    fn el_nombre_del_destino_es_el_de_la_tabla() {
+        let resuelta = r("ahora en nueva york", false, verano()).unwrap();
+        assert_eq!(resuelta.destino, Destino::Zona("Nueva York".to_string()));
+        let resuelta = r("ahora en san pablo", false, verano()).unwrap();
+        assert_eq!(resuelta.hora, "09:00");
+        assert_eq!(resuelta.destino, Destino::Zona("São Paulo".to_string()));
+    }
+
+    // ---- Cruce de medianoche ----------------------------------------------
+
+    #[test]
+    fn ahora_en_tokio_cae_al_dia_siguiente_cuando_cruza_la_medianoche() {
+        // 20:00 UTC del 15: en Tokio ya son las 05:00 del 16.
+        let ahora = utc(2026, 7, 15, 20, 0);
+        assert_eq!(hora_de("ahora en tokyo", ahora), ("05:00".to_string(), 1));
+        // Con la zona local en Buenos Aires (17:00 del 15) también es mañana.
+        let r_ba = resolver(
+            "ahora en tokyo",
+            false,
+            ahora,
+            Tz::America__Argentina__Buenos_Aires,
+        )
+        .unwrap();
+        assert_eq!((r_ba.hora.as_str(), r_ba.dia), ("05:00", 1));
+    }
+
+    #[test]
+    fn ahora_en_nueva_york_cae_al_dia_anterior_cuando_cruza_la_medianoche() {
+        // 02:00 UTC del 15: en Nueva York (EDT) son las 22:00 del 14.
+        let ahora = utc(2026, 7, 15, 2, 0);
+        assert_eq!(
+            hora_de("ahora en nueva york", ahora),
+            ("22:00".to_string(), -1)
+        );
+    }
+
+    #[test]
+    fn convertir_una_hora_puede_cruzar_el_dia_hacia_los_dos_lados() {
+        // 9am en Tokio son las 00:00 UTC; en Nueva York es la noche anterior.
+        assert_eq!(
+            hora_de("9am tokyo a nueva york", verano()),
+            ("20:00".to_string(), -1)
+        );
+        assert_eq!(
+            hora_de("9am tokyo a nueva york", invierno()),
+            ("19:00".to_string(), -1)
+        );
+        // 11pm en Nueva York (EDT) son las 03:00 UTC, 12:00 del día siguiente en Tokio.
+        assert_eq!(
+            hora_de("11pm nueva york a tokyo", verano()),
+            ("12:00".to_string(), 1)
+        );
+        // Misma zona de origen y destino: nada cruza.
+        assert_eq!(hora_de("9am utc a utc", verano()), ("09:00".to_string(), 0));
+    }
+
+    // ---- Huecos del cambio de hora ---------------------------------------
+
+    #[test]
+    fn la_hora_que_no_existe_por_el_salto_del_reloj_no_da_fila() {
+        // 8 de marzo de 2026 en Nueva York: a las 02:00 el reloj salta a las 03:00.
+        let ahora = utc(2026, 3, 8, 12, 0);
+        assert_eq!(r("2:30am nueva york a utc", false, ahora), None);
+        // Una hora vecina que sí existe resuelve.
+        assert_eq!(hora_de("3:30am nueva york a utc", ahora).0, "07:30"); // ya EDT
+    }
+
+    #[test]
+    fn la_hora_que_pasa_dos_veces_toma_la_primera() {
+        // 1 de noviembre de 2026 en Nueva York: la 01:30 ocurre en EDT y luego en EST.
+        let ahora = utc(2026, 11, 1, 12, 0);
+        assert_eq!(hora_de("1:30am nueva york a utc", ahora).0, "05:30"); // EDT, la primera
+    }
+
+    // ---- Las filas --------------------------------------------------------
+
+    fn resuelta(hora: &str, dia: i64, destino: Destino) -> Resuelta {
+        Resuelta {
+            hora: hora.to_string(),
+            dia,
+            destino,
+        }
+    }
+
+    #[test]
+    fn el_titulo_lleva_el_dia_de_diferencia_pegado_a_la_hora() {
+        let manana = en_fila(resuelta("02:00", 1, Destino::Local));
+        assert_eq!(manana.titulo, "02:00 (+1)");
+        let ayer = en_fila(resuelta("23:00", -1, Destino::Local));
+        assert_eq!(ayer.titulo, "23:00 (-1)");
+        let hoy = en_fila(resuelta("11:00", 0, Destino::Local));
+        assert_eq!(hoy.titulo, "11:00");
+    }
+
+    #[test]
+    fn lo_que_se_copia_es_la_hora_sola() {
+        assert_eq!(en_fila(resuelta("02:00", 1, Destino::Local)).id, "02:00");
+        assert_eq!(en_fila(resuelta("23:00", -1, Destino::Local)).id, "23:00");
+        assert_eq!(en_fila(resuelta("11:00", 0, Destino::Local)).id, "11:00");
+    }
+
+    #[test]
+    fn el_subtitulo_de_una_zona_nombrada_lleva_su_nombre_como_dato() {
+        let fila = en_fila(resuelta("21:00", 0, Destino::Zona("Tokio".to_string())));
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.horaEn"));
+        assert_eq!(fila.subtitulo_dato.as_deref(), Some("Tokio"));
+    }
+
+    #[test]
+    fn el_subtitulo_de_la_zona_local_no_lleva_dato() {
+        let fila = en_fila(resuelta("21:00", 0, Destino::Local));
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.horaLocal"));
+        assert_eq!(fila.subtitulo_dato, None);
+    }
+
+    #[test]
+    fn la_fila_es_una_respuesta_exacta_con_el_icono_del_reloj() {
+        let fila = en_fila(resuelta("21:00", 0, Destino::Local));
+        assert_eq!(fila.icono.as_deref(), Some("clock"));
+        assert_eq!(fila.puntaje, 1000.0);
+        assert_eq!(fila.accion, None);
+        assert!(matches!(fila.origen, Origen::Calculo));
+    }
+
+    #[test]
+    fn la_fila_del_sistema_contesta_con_una_hora_y_deja_pasar_lo_demas() {
+        // Con el reloj real no se puede fijar la hora, pero sí la forma.
+        let fila = fila("ahora en tokyo", false).expect("nombra una zona");
+        assert_eq!(fila.id.len(), 5);
+        assert_eq!(&fila.id[2..3], ":");
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.horaEn"));
+
+        assert!(super::fila("firefox", false).is_none());
+        assert!(super::fila("ahora", false).is_none());
+        assert!(super::fila("ahora", true).is_some());
+    }
+
+    #[test]
+    fn el_modo_igual_del_lanzador_llega_hasta_la_hora() {
+        let fila = crate::proveedores::calculo::resolver("=ahora en tokyo")
+            .expect("el proveedor de cálculo atiende las zonas");
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.horaEn"));
+        // Lo de siempre sigue funcionando al lado.
+        assert!(crate::proveedores::calculo::resolver("=2+2").is_some());
+    }
+
+    // ---- Textos -----------------------------------------------------------
+
+    #[test]
+    fn las_claves_del_subtitulo_existen_en_los_dos_idiomas() {
+        for (idioma, texto) in [
+            ("es", include_str!("../../locales/es.yml")),
+            ("en", include_str!("../../locales/en.yml")),
+        ] {
+            let valor: serde_yaml::Value = serde_yaml::from_str(texto).unwrap();
+            let lanzador = valor
+                .get("lanzador")
+                .unwrap_or_else(|| panic!("{idioma}.yml no tiene el grupo lanzador"));
+            for clave in ["horaEn", "horaLocal"] {
+                let texto = lanzador
+                    .get(clave)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_else(|| panic!("{idioma}.yml no tiene lanzador.{clave}"));
+                assert!(!texto.trim().is_empty(), "{idioma}: lanzador.{clave} vacío");
+            }
+            // El que lleva dato tiene su hueco `{0}`.
+            let hora_en = lanzador.get("horaEn").unwrap().as_str().unwrap();
+            assert!(hora_en.contains("{0}"), "{idioma}: horaEn sin {{0}}");
+        }
     }
 }
