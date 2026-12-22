@@ -16,7 +16,7 @@ ventana:
   cerrar: Cerrar
 lanzador:
   escribi: Escribí para buscar
-  prefijos: "f archivos · w ventanas · a aplicaciones · > comando · ? web · : emoji"
+  prefijos: "f archivos · w ventanas · a aplicaciones · > comando · ? web · : emoji · ! procesos"
   copiar: Enter copia el resultado
   cotizacionDel: "Cotización del {0}"
   horaEn: "Hora en {0}"
@@ -25,4 +25,11 @@ lanzador:
   ejecutar: Enter ejecuta el comando
   enLaConfiguracion: En la configuración
   ventanaAbierta: Ventana abierta
+  cerrarProceso: "Enter cierra el proceso (PID {0})"
+  liberarPuerto: "Escucha en el puerto {0} · Enter lo cierra"
+  confirmarCierre: "¿Cerrar {0}? (PID {1}) · Enter confirma · Esc cancela"
+  cierrePidInvalido: Ese no es un número de proceso válido
+  cierreSinPermiso: No tenés permiso para cerrar ese proceso
+  cierreYaNoExiste: Ese proceso ya no existe
+  cierreFallo: No se pudo cerrar el proceso
   nada: No hay nada con ese nombre

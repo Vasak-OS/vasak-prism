@@ -47,7 +47,8 @@ function fromProvider(
 		| 'completar'
 		| 'configuracion'
 		| 'ventana'
-		| 'archivo',
+		| 'archivo'
+		| 'proceso',
 	id: string
 ) {
 	return {
@@ -421,6 +422,199 @@ describe('el teclado', () => {
 			);
 			expect(loQueSePidio.filter((call) => call.comando === 'lanzar')).toHaveLength(0);
 		}
+	});
+
+	describe('cerrar un proceso pide confirmación', () => {
+		/** Una lista con filas de proceso; el `id` es el PID. */
+		async function conProcesos(...pids: string[]) {
+			contestar('buscar', async () => pids.map((pid) => fromProvider('proceso', pid)));
+			contestar('matar_proceso', async () => undefined);
+			view = mount(Launcher);
+			await type('x');
+			await sleep(AFTER_DELAY);
+			await settle();
+		}
+
+		function killRequests() {
+			return loQueSePidio.filter((call) => call.comando === 'matar_proceso');
+		}
+
+		function confirmationText() {
+			return view?.find('[role="alert"]').text() ?? '';
+		}
+
+		test('el primer Enter muestra el cartel y no cierra nada', async () => {
+			await conProcesos('4242');
+
+			await press('Enter');
+
+			expect(confirmationText()).toContain('lanzador.confirmarCierre');
+			expect(killRequests()).toHaveLength(0);
+			expect(wasHidden()).toBe(false);
+		});
+
+		test('el segundo Enter cierra el proceso y esconde la ventana', async () => {
+			await conProcesos('4242');
+
+			await press('Enter');
+			expect(killRequests()).toHaveLength(0);
+			await press('Enter');
+
+			// El `id` de la fila es el PID: va tal cual al backend, que lo parsea.
+			expect(killRequests()).toHaveLength(1);
+			expect(killRequests()[0]?.args.pid).toBe('4242');
+			expect(wasHidden()).toBe(true);
+		});
+
+		test('Escape cancela la confirmación sin cerrar ni esconder', async () => {
+			await conProcesos('4242');
+
+			await press('Enter');
+			await press('Escape');
+
+			expect(killRequests()).toHaveLength(0);
+			expect(wasHidden()).toBe(false);
+			expect(view?.find('[role="alert"]').exists()).toBe(false);
+		});
+
+		test('escribir cancela la confirmación', async () => {
+			await conProcesos('4242');
+
+			await press('Enter');
+			expect(view?.find('[role="alert"]').exists()).toBe(true);
+			await type('xy');
+			await settle();
+
+			expect(view?.find('[role="alert"]').exists()).toBe(false);
+			expect(killRequests()).toHaveLength(0);
+			expect(wasHidden()).toBe(false);
+		});
+
+		test('si el cierre falla se muestra el error y la ventana queda abierta', async () => {
+			await conProcesos('4242');
+			contestar('matar_proceso', async () => {
+				throw new Error('lanzador.cierreSinPermiso');
+			});
+
+			await press('Enter');
+			await press('Enter');
+
+			expect(killRequests()).toHaveLength(1);
+			expect(confirmationText()).toContain('lanzador.cierreSinPermiso');
+			expect(wasHidden()).toBe(false);
+		});
+
+		test('un Enter mantenido apretado confirma pero no alcanza para cerrar', async () => {
+			// La repetición de una tecla sostenida no es un segundo apretón: sin
+			// ignorarla, mantener Enter confirma con el primer evento y cierra con
+			// el siguiente.
+			await conProcesos('4242');
+
+			await press('Enter');
+			await view?.get('input').trigger('keydown', { key: 'Enter', repeat: true });
+			await settle();
+
+			expect(confirmationText()).toContain('lanzador.confirmarCierre');
+			expect(killRequests()).toHaveLength(0);
+			expect(wasHidden()).toBe(false);
+
+			// Un Enter aparte, sin repetición, sí confirma el cierre.
+			await press('Enter');
+
+			expect(killRequests()).toHaveLength(1);
+		});
+
+		test('las flechas siguen repitiendo con la tecla sostenida', async () => {
+			await conProcesos('111', '222');
+
+			await view?.get('input').trigger('keydown', { key: 'ArrowDown', repeat: true });
+			await settle();
+			await press('Enter');
+			await press('Enter');
+
+			expect(killRequests()[0]?.args.pid).toBe('222');
+		});
+
+		test('con el cierre en vuelo otro Enter no manda la señal dos veces', async () => {
+			await conProcesos('4242');
+			let soltar = () => {};
+			contestar(
+				'matar_proceso',
+				() =>
+					new Promise<undefined>((done) => {
+						soltar = () => done(undefined);
+					})
+			);
+
+			await press('Enter');
+			await press('Enter');
+			expect(killRequests()).toHaveLength(1);
+
+			// El primero sigue sin contestar: otro Enter no tiene que mandar uno más.
+			await press('Enter');
+			expect(killRequests()).toHaveLength(1);
+
+			soltar();
+			await settle();
+			expect(wasHidden()).toBe(true);
+		});
+
+		test('un rechazo viejo no pisa la confirmación nueva', async () => {
+			// El cierre de A queda en vuelo; se escribe otra cosa y se confirma B.
+			// Cuando A por fin falla, el cartel de B tiene que seguir ahí y el
+			// error de A no tiene que aparecer.
+			let rechazarA = () => {};
+			let cual = 0;
+			contestar('buscar', async () => {
+				cual++;
+				return [fromProvider('proceso', cual === 1 ? '111' : '222')];
+			});
+			contestar(
+				'matar_proceso',
+				() =>
+					new Promise<undefined>((_, rechazar) => {
+						rechazarA = () => rechazar(new Error('lanzador.cierreSinPermiso'));
+					})
+			);
+			view = mount(Launcher);
+			await type('a');
+			await sleep(AFTER_DELAY);
+			await settle();
+
+			await press('Enter');
+			await press('Enter');
+			expect(killRequests()).toHaveLength(1);
+			expect(killRequests()[0]?.args.pid).toBe('111');
+
+			await type('b');
+			await sleep(AFTER_DELAY);
+			await settle();
+			await press('Enter');
+			expect(confirmationText()).toContain('lanzador.confirmarCierre');
+
+			rechazarA();
+			await settle();
+
+			expect(confirmationText()).toContain('lanzador.confirmarCierre');
+			expect(confirmationText()).not.toContain('lanzador.cierreSinPermiso');
+			expect(wasHidden()).toBe(false);
+		});
+
+		test('elegir otra fila con una confirmación pendiente confirma la nueva y no cierra la anterior', async () => {
+			await conProcesos('111', '222');
+
+			await press('Enter');
+			await press('ArrowDown');
+			await press('Enter');
+
+			expect(killRequests()).toHaveLength(0);
+			expect(confirmationText()).toContain('lanzador.confirmarCierre');
+
+			await press('Enter');
+
+			expect(killRequests()).toHaveLength(1);
+			expect(killRequests()[0]?.args.pid).toBe('222');
+		});
 	});
 
 	test('una fila de completar escribe en el campo y no cierra', async () => {

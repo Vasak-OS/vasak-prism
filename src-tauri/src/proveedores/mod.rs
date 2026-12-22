@@ -48,6 +48,7 @@ pub mod expresion;
 pub mod horarios;
 pub mod moneda;
 pub mod prefijos;
+pub mod procesos;
 pub mod recientes;
 pub mod shell;
 pub mod unidades;
@@ -136,6 +137,12 @@ pub fn repartir<'a>(prefijos: &Prefijos, consulta: &'a str) -> Reparto<'a> {
 /// Los prefijos salen de `prefijos` (#85). Se comparan sin distinguir
 /// mayúsculas ASCII, igual que las letras que acotan: si alguien pone `shell =
 /// g`, tanto `g algo` como `G algo` van a la shell.
+///
+/// El prefijo de procesos (`procesos`) **no** está acá: su proveedor lee el
+/// sistema —recorre `/proc`— y necesita la caché que vive en el estado, así que
+/// lo atiende `comandos::buscar` antes de llegar a esta función. Los tres de
+/// acá son puros y no tocan nada, que es lo que les permite contestar sin
+/// estado.
 pub fn por_prefijo(prefijos: &Prefijos, consulta: &str, limite: usize) -> Option<Vec<Resultado>> {
     let consulta = consulta.trim_start();
     let mut caracteres = consulta.chars();

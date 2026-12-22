@@ -7,7 +7,7 @@ ventana:
   cerrar: Close
 lanzador:
   escribi: Type to search
-  prefijos: "f files · w windows · a apps · > command · ? web · : emoji"
+  prefijos: "f files · w windows · a apps · > command · ? web · : emoji · ! processes"
   copiar: Enter copies the result
   cotizacionDel: "Rate from {0}"
   horaEn: "Time in {0}"
@@ -16,4 +16,11 @@ lanzador:
   ejecutar: Enter runs the command
   enLaConfiguracion: In settings
   ventanaAbierta: Open window
+  cerrarProceso: "Enter closes the process (PID {0})"
+  liberarPuerto: "Listening on port {0} · Enter closes it"
+  confirmarCierre: "Close {0}? (PID {1}) · Enter confirms · Esc cancels"
+  cierrePidInvalido: That isn't a valid process number
+  cierreSinPermiso: You don't have permission to close that process
+  cierreYaNoExiste: That process no longer exists
+  cierreFallo: The process couldn't be closed
   nada: Nothing by that name

@@ -106,6 +106,7 @@ pub fn run(mostrar_al_arrancar: bool) {
                     proveedores::archivos::contrato::base_de_cache(),
                 ),
                 ventanas: Mutex::new(proveedores::ventanas::Cache::nueva()),
+                procesos: Mutex::new(proveedores::procesos::Cache::nueva()),
                 secciones: proveedores::configuracion::del_disco(),
                 idioma: locales::idioma_del_sistema(),
                 prefijos: proveedores::prefijos::leer(&manejador),
@@ -153,6 +154,7 @@ pub fn run(mostrar_al_arrancar: bool) {
             comandos::ejecutar,
             comandos::abrir_configuracion,
             comandos::presentar_ventana,
+            comandos::matar_proceso,
             comandos::esconder,
             commands::webkit::tune_webview
         ])

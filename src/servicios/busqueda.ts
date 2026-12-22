@@ -17,6 +17,8 @@ export type Origen =
 	| 'configuracion'
 	| 'ventana'
 	| 'archivo'
+	/** Un proceso del sistema, que se cierra al elegirlo. */
+	| 'proceso'
 	/** No hace nada: completa el campo. Un bang a medias, por ejemplo. */
 	| 'completar';
 
@@ -60,6 +62,9 @@ export function elegir(resultado: Resultado): Promise<void> {
 			return invoke<void>('ejecutar', { comandoEscrito: resultado.id });
 		case 'ventana':
 			return invoke<void>('presentar_ventana', { id: resultado.id });
+		case 'proceso':
+			// El `id` es el PID; el backend lo parsea y le manda la señal.
+			return invoke<void>('matar_proceso', { pid: resultado.id });
 		case 'configuracion':
 			// El nombre del comando va tal cual lo declara Rust: Tauri convierte
 			// los **argumentos** de camelCase a snake_case, pero no el nombre.
