@@ -110,7 +110,7 @@ pub fn run(mostrar_al_arrancar: bool) {
                 secciones: proveedores::configuracion::del_disco(),
                 idioma: locales::idioma_del_sistema(),
                 prefijos: proveedores::prefijos::leer(&manejador),
-                fragmentos: proveedores::fragmentos::leer(&manejador),
+                snippets: proveedores::snippets::leer(&manejador),
                 // Lee lo que haya en disco y nada más: acá no se toca la red.
                 // El primer pedido lo dispara la primera consulta de moneda.
                 monedas: Arc::new(Mutex::new(proveedores::moneda::Monedas::nuevas(

@@ -72,8 +72,8 @@ pub struct Estado {
     /// Los fragmentos de texto del usuario, leídos de `vasak.conf` una vez al
     /// arrancar. Como los prefijos: un cambio desde Ajustes vale en la sesión
     /// siguiente. Si la configuración falta o está mal, la lista queda vacía
-    /// (ver `proveedores::fragmentos`).
-    pub fragmentos: crate::proveedores::fragmentos::Fragmentos,
+    /// (ver `proveedores::snippets`).
+    pub snippets: crate::proveedores::snippets::Snippets,
     /// Los archivos abiertos hace poco. La caché los relee sola cuando el
     /// archivo del escritorio cambia; el candado es porque Tauri atiende cada
     /// comando en su propio hilo.
@@ -115,13 +115,27 @@ pub fn buscar(
     }
 
     // Los fragmentos también se atienden acá y no en `por_prefijo`: su proveedor
-    // necesita la lista de fragmentos del estado y el reloj. Como los demás
-    // prefijos, manda y no mezcla nada abajo.
-    if let Some(resto) = crate::proveedores::fragmentos::desprefijar(&estado.prefijos, &consulta) {
-        return crate::proveedores::fragmentos::responder(
+    // necesita la lista de fragmentos del estado, el reloj y el portapapeles.
+    // Como los demás prefijos, manda y no mezcla nada abajo.
+    if let Some(resto) = crate::proveedores::snippets::desprefijar(&estado.prefijos, &consulta) {
+        // El portapapeles sólo se lee si algún fragmento lo usa: así no se
+        // spawnea `wl-paste` en cada tecla de quien no tiene ningún
+        // `{portapapeles}`.
+        let portapapeles = if estado
+            .snippets
+            .lista()
+            .iter()
+            .any(|s| s.plantilla.contains("{portapapeles}"))
+        {
+            leer_portapapeles()
+        } else {
+            String::new()
+        };
+        return crate::proveedores::snippets::responder(
             resto,
-            &estado.fragmentos,
+            &estado.snippets,
             chrono::Local::now(),
+            &portapapeles,
             limite,
         );
     }
@@ -408,6 +422,34 @@ pub fn copiar(texto: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Arma el `wl-paste` con el que se lee el portapapeles para `{portapapeles}`.
+///
+/// Separado para poder comprobar sus argumentos sin leer el portapapeles real.
+/// `--no-newline` evita el salto de línea que `wl-paste` agrega al final; sin
+/// `--type`, toma el texto tal cual esté ofrecido.
+fn comando_pegar() -> std::process::Command {
+    use std::process::{Command, Stdio};
+
+    let mut comando = Command::new("wl-paste");
+    comando.args(["--no-newline"]).stderr(Stdio::null());
+    comando
+}
+
+/// Lee el portapapeles como texto, o una cadena vacía si está vacío o no hay
+/// texto que leer.
+///
+/// `wl-paste` sale con error cuando el portapapeles está vacío o no ofrece
+/// texto; en ese caso el fragmento expande `{portapapeles}` a nada, que es lo
+/// razonable. No es una condición de error del lanzador.
+fn leer_portapapeles() -> String {
+    match comando_pegar().output() {
+        Ok(salida) if salida.status.success() => {
+            String::from_utf8_lossy(&salida.stdout).into_owned()
+        }
+        _ => String::new(),
+    }
+}
+
 #[tauri::command]
 pub fn lanzar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> Result<(), String> {
     let aplicaciones = estado.catalogo.aplicaciones();
@@ -469,6 +511,17 @@ mod tests {
             args.windows(2).any(|w| w == ["--type", "text/plain"]),
             "faltan `--type text/plain` en {args:?}"
         );
+    }
+
+    #[test]
+    fn pegar_lee_el_portapapeles_con_wl_paste_sin_salto_de_linea_extra() {
+        let comando = comando_pegar();
+        assert_eq!(comando.get_program().to_string_lossy(), "wl-paste");
+        let args: Vec<String> = comando
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"--no-newline".to_string()), "args: {args:?}");
     }
 
     #[test]

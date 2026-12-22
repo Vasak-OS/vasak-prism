@@ -41,7 +41,7 @@ function fromProvider(
 	origen:
 		| 'calculo'
 		| 'emoji'
-		| 'fragmento'
+		| 'snippet'
 		| 'web'
 		| 'comando'
 		| 'reciente'
@@ -763,7 +763,7 @@ describe('cuando falla elegir algo que se copia', () => {
 		// En un fragmento el `id` es el texto ya expandido, y puede ser privado:
 		// lo que falló va al diario por su origen, nunca por su contenido.
 		const secreto = 'clave-privada-9f3a1c';
-		contestar('buscar', async () => [fromProvider('fragmento', secreto)]);
+		contestar('buscar', async () => [fromProvider('snippet', secreto)]);
 		contestar('copiar', async () => {
 			throw new Error('wl-copy no está');
 		});
@@ -783,7 +783,7 @@ describe('cuando falla elegir algo que se copia', () => {
 				diario.mock.calls.map((args) => args.map((a) => (a instanceof Error ? a.message : a)))
 			);
 			expect(registrado).not.toContain(secreto);
-			expect(registrado).toContain('fragmento');
+			expect(registrado).toContain('snippet');
 		} finally {
 			diario.mockRestore();
 		}

@@ -28,7 +28,7 @@ use super::Acotado;
 /// Los ocho prefijos del lanzador.
 ///
 /// Cinco toman la consulta entera (`shell`, `web`, `emoji`, `procesos`,
-/// `fragmentos`) y tres acotan con una letra y un espacio (`apps`, `archivos`,
+/// `snippets`) y tres acotan con una letra y un espacio (`apps`, `archivos`,
 /// `ventanas`). Es `Copy`: ocho `char` no pesan, y el estado del lanzador lo
 /// lleva por valor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +55,7 @@ pub struct Prefijos {
     /// para copiar el que elija, ya expandido. De fábrica, `;`: un símbolo —no
     /// una letra, por lo mismo que `procesos`— y libre entre los que ya se usan.
     /// Al elegir no abre nada: copia al portapapeles, como el emoji.
-    pub fragmentos: char,
+    pub snippets: char,
 }
 
 impl Default for Prefijos {
@@ -76,7 +76,7 @@ impl Prefijos {
             archivos: 'f',
             ventanas: 'w',
             procesos: '!',
-            fragmentos: ';',
+            snippets: ';',
         }
     }
 
@@ -103,7 +103,7 @@ impl Prefijos {
             self.web,
             self.emoji,
             self.procesos,
-            self.fragmentos,
+            self.snippets,
         ]
     }
 
@@ -120,7 +120,7 @@ impl Prefijos {
             ("files", self.archivos),
             ("windows", self.ventanas),
             ("kill", self.procesos),
-            ("snippets", self.fragmentos),
+            ("snippets", self.snippets),
         ]
     }
 
@@ -196,7 +196,7 @@ impl Prefijos {
             ("files", &mut prefijos.archivos),
             ("windows", &mut prefijos.ventanas),
             ("kill", &mut prefijos.procesos),
-            ("snippets", &mut prefijos.fragmentos),
+            ("snippets", &mut prefijos.snippets),
         ];
 
         for (clave, destino) in campos {
@@ -376,7 +376,7 @@ mod tests {
             archivos: 'y',
             ventanas: 'z',
             procesos: '#',
-            fragmentos: '@',
+            snippets: '@',
         }
     }
 
@@ -575,14 +575,14 @@ mod tests {
 
     #[test]
     fn el_prefijo_de_fragmentos_es_el_punto_y_coma_de_fabrica() {
-        assert_eq!(Prefijos::por_defecto().fragmentos, ';');
+        assert_eq!(Prefijos::por_defecto().snippets, ';');
     }
 
     #[test]
     fn la_clave_snippets_cambia_solo_el_prefijo_de_fragmentos() {
         let conf = json!({ "launcher": { "prefixes": { "snippets": "k" } } });
         let esperado = Prefijos {
-            fragmentos: 'k',
+            snippets: 'k',
             ..Prefijos::por_defecto()
         };
         assert_eq!(Prefijos::desde_vasak_conf(&conf), Ok(esperado));
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn el_prefijo_de_fragmentos_choca_con_una_letra_que_acota() {
         let p = Prefijos {
-            fragmentos: 'W',
+            snippets: 'W',
             ..Prefijos::por_defecto()
         };
         match p.validar() {

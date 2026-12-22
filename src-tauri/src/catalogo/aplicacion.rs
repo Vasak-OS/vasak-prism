@@ -110,7 +110,7 @@ pub enum Origen {
     /// Un proceso del sistema, que se cierra con una señal.
     Proceso,
     /// Un fragmento de texto ya expandido, que se copia al portapapeles.
-    Fragmento,
+    Snippet,
     /// No hace nada al elegirlo: completa el campo de búsqueda. Es para cuando
     /// lo que se escribió todavía no alcanza —un bang a medias— y ofrecerle a
     /// alguien que siga escribiendo es más útil que no ofrecerle nada.

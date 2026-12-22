@@ -25,12 +25,14 @@
 //! Así que una entrada mala se saltea y las buenas siguen valiendo; el salteo se
 //! registra en el diario para que no sea mudo.
 //!
-//! # Por qué el reloj entra por argumento
+//! # Por qué el reloj y el portapapeles entran por argumento
 //!
-//! La expansión resuelve marcadores dinámicos —`{date}`, `{time}`,
-//! `{datetime}`—, así que depende de qué hora es. `expandir` y `responder`
-//! reciben el instante en vez de leerlo, igual que `horarios`: es lo que hace
-//! que la expansión se pueda probar sin depender de cuándo corren las pruebas.
+//! La expansión resuelve marcadores dinámicos —`{fecha}`, `{hora}`,
+//! `{fechahora}` y `{portapapeles}`—, así que depende de qué hora es y de qué hay
+//! copiado. `expandir` y `responder` reciben el instante y el contenido del
+//! portapapeles en vez de leerlos, igual que `horarios` con el reloj: es lo que
+//! hace que la expansión se pueda probar sin depender de cuándo corren las
+//! pruebas ni de qué haya copiado el usuario.
 
 use chrono::{DateTime, Local};
 use serde_json::Value;
@@ -54,11 +56,11 @@ const VISTA: usize = 60;
 /// Un fragmento: el disparador con que se lo busca y la plantilla a la que
 /// expande.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Fragmento {
+pub struct Snippet {
     /// Lo que se escribe después del prefijo para encontrarlo (`dir`, `fecha`).
     pub disparador: String,
-    /// El texto al que expande, con los marcadores `{date}`, `{time}` y
-    /// `{datetime}` todavía sin resolver.
+    /// El texto al que expande, con los marcadores `{fecha}`, `{hora}`,
+    /// `{fechahora}` y `{portapapeles}` todavía sin resolver.
     pub plantilla: String,
 }
 
@@ -68,13 +70,13 @@ pub struct Fragmento {
 /// promete orden, y sin ordenar la misma configuración podría mostrar las filas
 /// en cualquier orden entre arranques.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Fragmentos {
-    lista: Vec<Fragmento>,
+pub struct Snippets {
+    lista: Vec<Snippet>,
 }
 
-impl Fragmentos {
+impl Snippets {
     /// Los fragmentos tal cual quedan en la lista, ordenados por disparador.
-    pub fn lista(&self) -> &[Fragmento] {
+    pub fn lista(&self) -> &[Snippet] {
         &self.lista
     }
 
@@ -108,7 +110,7 @@ impl Fragmentos {
                 eprintln!("[vasak-prism] el fragmento «{disparador}» no tiene un texto: lo salteo");
                 continue;
             };
-            lista.push(Fragmento {
+            lista.push(Snippet {
                 disparador: disparador.to_string(),
                 plantilla: plantilla.to_string(),
             });
@@ -119,28 +121,35 @@ impl Fragmentos {
     }
 }
 
-/// Resuelve un marcador dinámico contra el instante dado, o `None` si el nombre
-/// no es uno de los que se conocen.
+/// Resuelve un marcador dinámico contra el instante y el portapapeles dados, o
+/// `None` si el nombre no es uno de los que se conocen.
 ///
-/// Los formatos son fijos y no los elige el usuario: así ninguno puede ser una
-/// cadena de `strftime` inválida que haga entrar en pánico al formatear. La
-/// fecha va en ISO (`%Y-%m-%d`), que ordena y no depende de la región.
-fn marcador(nombre: &str, ahora: DateTime<Local>) -> Option<String> {
+/// Los formatos de fecha y hora son fijos y no los elige el usuario: así ninguno
+/// puede ser una cadena de `strftime` inválida que haga entrar en pánico al
+/// formatear. La fecha va en ISO (`%Y-%m-%d`), que ordena y no depende de la
+/// región. `{portapapeles}` trae el contenido que se le pasa. `{cursor}` se
+/// difiere a #84 (type-to-paste): hoy la acción es copiar, así que un punto de
+/// inserción no tiene efecto; se resuelve a vacío para quitarlo limpio en vez de
+/// dejarlo literal.
+fn marcador(nombre: &str, ahora: DateTime<Local>, portapapeles: &str) -> Option<String> {
     match nombre {
-        "date" => Some(ahora.format("%Y-%m-%d").to_string()),
-        "time" => Some(ahora.format("%H:%M").to_string()),
-        "datetime" => Some(ahora.format("%Y-%m-%d %H:%M").to_string()),
+        "fecha" => Some(ahora.format("%Y-%m-%d").to_string()),
+        "hora" => Some(ahora.format("%H:%M").to_string()),
+        "fechahora" => Some(ahora.format("%Y-%m-%d %H:%M").to_string()),
+        "portapapeles" => Some(portapapeles.to_string()),
+        "cursor" => Some(String::new()),
         _ => None,
     }
 }
 
 /// Expande una plantilla: reemplaza los marcadores conocidos y deja lo demás.
 ///
-/// Un marcador es `{nombre}`. Los que se conocen (`date`, `time`, `datetime`) se
-/// reemplazan por su valor; uno desconocido —`{foo}`— se deja literal, para no
-/// comerse texto que el usuario quiso escribir entre llaves. Para una llave de
-/// verdad están los escapes `{{` → `{` y `}}` → `}`.
-pub fn expandir(plantilla: &str, ahora: DateTime<Local>) -> String {
+/// Un marcador es `{nombre}`. Los que se conocen (`fecha`, `hora`, `fechahora`,
+/// `portapapeles`, `cursor`) se reemplazan por su valor —`cursor` por nada—; uno
+/// desconocido —`{foo}`— se deja literal, para no comerse texto que el usuario
+/// quiso escribir entre llaves. Para una llave de verdad están los escapes `{{`
+/// → `{` y `}}` → `}`.
+pub fn expandir(plantilla: &str, ahora: DateTime<Local>, portapapeles: &str) -> String {
     let mut salida = String::with_capacity(plantilla.len());
     let mut caracteres = plantilla.chars().peekable();
 
@@ -168,7 +177,7 @@ pub fn expandir(plantilla: &str, ahora: DateTime<Local>) -> String {
                     nombre.push(d);
                 }
 
-                match marcador(&nombre, ahora) {
+                match marcador(&nombre, ahora, portapapeles) {
                     Some(valor) if cerrado => salida.push_str(&valor),
                     // Desconocido pero cerrado: se rearma tal cual estaba.
                     _ if cerrado => {
@@ -216,7 +225,7 @@ pub fn desprefijar<'a>(prefijos: &Prefijos, consulta: &'a str) -> Option<&'a str
     let mut caracteres = consulta.chars();
     let primero = caracteres.next()?;
     primero
-        .eq_ignore_ascii_case(&prefijos.fragmentos)
+        .eq_ignore_ascii_case(&prefijos.snippets)
         .then_some(caracteres.as_str())
 }
 
@@ -228,36 +237,37 @@ pub fn desprefijar<'a>(prefijos: &Prefijos, consulta: &'a str) -> Option<&'a str
 /// expandido en el `id` (lo que se copia) y una vista previa en el título.
 pub fn responder(
     resto: &str,
-    fragmentos: &Fragmentos,
+    snippets: &Snippets,
     ahora: DateTime<Local>,
+    portapapeles: &str,
     limite: usize,
 ) -> Vec<Resultado> {
     let consulta = resto.trim();
 
-    let mut filas: Vec<(f64, Resultado)> = fragmentos
+    let mut filas: Vec<(f64, Resultado)> = snippets
         .lista
         .iter()
-        .filter_map(|fragmento| {
+        .filter_map(|snippet| {
             let puntaje = if consulta.is_empty() {
                 1.0
             } else {
-                crate::catalogo::puntaje::puntaje(consulta, &fragmento.disparador)
+                crate::catalogo::puntaje::puntaje(consulta, &snippet.disparador)
             };
 
             (puntaje > 0.0).then(|| {
-                let expandido = expandir(&fragmento.plantilla, ahora);
+                let expandido = expandir(&snippet.plantilla, ahora, portapapeles);
                 (
                     puntaje,
                     Resultado {
                         // Lo que se copia: el texto expandido entero.
                         id: expandido.clone(),
                         accion: None,
-                        titulo: format!("{}  {}", fragmento.disparador, vista_previa(&expandido)),
+                        titulo: format!("{}  {}", snippet.disparador, vista_previa(&expandido)),
                         subtitulo: Some(SUBTITULO.to_string()),
                         subtitulo_dato: None,
                         icono: Some(ICONO.to_string()),
                         puntaje: puntaje_de_prefijo(puntaje),
-                        origen: Origen::Fragmento,
+                        origen: Origen::Snippet,
                     },
                 )
             })
@@ -282,11 +292,11 @@ pub fn responder(
 ///
 /// La ruta la da el plugin de configuración, el mismo lugar del que la toman los
 /// prefijos y las demás aplicaciones. Se lee una vez, al arrancar.
-pub fn leer<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Fragmentos {
+pub fn leer<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Snippets {
     use tauri_plugin_config_manager::ConfigManagerExt;
 
     let Ok(ruta) = app.config_manager().config_path() else {
-        return Fragmentos::default();
+        return Snippets::default();
     };
     desde_ruta(&ruta)
 }
@@ -296,24 +306,24 @@ pub fn leer<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Fragmentos {
 /// Separado de `leer` para poder probarlo con un archivo de verdad sin un
 /// `AppHandle`. Un archivo ilegible o con JSON roto se registra; que falte no,
 /// porque no tenerlo es lo normal.
-fn desde_ruta(ruta: &std::path::Path) -> Fragmentos {
+fn desde_ruta(ruta: &std::path::Path) -> Snippets {
     let texto = match std::fs::read_to_string(ruta) {
         Ok(texto) => texto,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Fragmentos::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Snippets::default(),
         Err(e) => {
             eprintln!(
                 "[vasak-prism] no pude leer {} ({e}): no hay fragmentos",
                 ruta.display()
             );
-            return Fragmentos::default();
+            return Snippets::default();
         }
     };
 
     match serde_json::from_str::<Value>(&texto) {
-        Ok(conf) => Fragmentos::desde_vasak_conf(&conf),
+        Ok(conf) => Snippets::desde_vasak_conf(&conf),
         Err(e) => {
             eprintln!("[vasak-prism] vasak.conf no es JSON válido ({e}): no hay fragmentos");
-            Fragmentos::default()
+            Snippets::default()
         }
     }
 }
@@ -329,15 +339,15 @@ mod tests {
         Local.with_ymd_and_hms(2026, 12, 22, 15, 4, 0).unwrap()
     }
 
-    fn con(pares: &[(&str, &str)]) -> Fragmentos {
+    fn con(pares: &[(&str, &str)]) -> Snippets {
         let mut objeto = serde_json::Map::new();
         for (clave, valor) in pares {
             objeto.insert((*clave).to_string(), json!(valor));
         }
-        Fragmentos::desde_vasak_conf(&json!({ "launcher": { "snippets": objeto } }))
+        Snippets::desde_vasak_conf(&json!({ "launcher": { "snippets": objeto } }))
     }
 
-    fn disparadores(f: &Fragmentos) -> Vec<&str> {
+    fn disparadores(f: &Snippets) -> Vec<&str> {
         f.lista().iter().map(|x| x.disparador.as_str()).collect()
     }
 
@@ -345,9 +355,9 @@ mod tests {
 
     #[test]
     fn sin_la_seccion_snippets_no_hay_fragmentos() {
-        assert!(Fragmentos::desde_vasak_conf(&json!({})).lista().is_empty());
+        assert!(Snippets::desde_vasak_conf(&json!({})).lista().is_empty());
         assert!(
-            Fragmentos::desde_vasak_conf(&json!({ "launcher": { "x": 1 } }))
+            Snippets::desde_vasak_conf(&json!({ "launcher": { "x": 1 } }))
                 .lista()
                 .is_empty()
         );
@@ -357,7 +367,7 @@ mod tests {
     fn un_snippets_que_no_es_un_objeto_no_da_fragmentos() {
         for malo in [json!("hola"), json!(5), json!(["a"]), json!(null)] {
             let conf = json!({ "launcher": { "snippets": malo } });
-            assert!(Fragmentos::desde_vasak_conf(&conf).lista().is_empty());
+            assert!(Snippets::desde_vasak_conf(&conf).lista().is_empty());
         }
     }
 
@@ -366,10 +376,10 @@ mod tests {
         let conf = json!({ "launcher": { "snippets": {
             "num": 5, "bool": true, "nulo": null, "lista": ["a"], "dir": "Calle 1"
         } } });
-        let f = Fragmentos::desde_vasak_conf(&conf);
+        let f = Snippets::desde_vasak_conf(&conf);
         assert_eq!(
             f.lista(),
-            [Fragmento {
+            [Snippet {
                 disparador: "dir".into(),
                 plantilla: "Calle 1".into()
             }]
@@ -398,32 +408,32 @@ mod tests {
 
     #[test]
     fn los_marcadores_de_fecha_y_hora_se_resuelven() {
-        assert_eq!(expandir("{date}", fijo()), "2026-12-22");
-        assert_eq!(expandir("{time}", fijo()), "15:04");
-        assert_eq!(expandir("{datetime}", fijo()), "2026-12-22 15:04");
+        assert_eq!(expandir("{fecha}", fijo(), ""), "2026-12-22");
+        assert_eq!(expandir("{hora}", fijo(), ""), "15:04");
+        assert_eq!(expandir("{fechahora}", fijo(), ""), "2026-12-22 15:04");
     }
 
     #[test]
     fn un_marcador_desconocido_queda_literal() {
-        assert_eq!(expandir("a {foo} b", fijo()), "a {foo} b");
+        assert_eq!(expandir("a {foo} b", fijo(), ""), "a {foo} b");
     }
 
     #[test]
     fn las_llaves_dobles_son_llaves_literales() {
-        assert_eq!(expandir("{{date}}", fijo()), "{date}");
-        assert_eq!(expandir("{{ y }}", fijo()), "{ y }");
+        assert_eq!(expandir("{{fecha}}", fijo(), ""), "{fecha}");
+        assert_eq!(expandir("{{ y }}", fijo(), ""), "{ y }");
     }
 
     #[test]
     fn una_llave_sin_cerrar_queda_literal() {
-        assert_eq!(expandir("hola {date", fijo()), "hola {date");
-        assert_eq!(expandir("{", fijo()), "{");
+        assert_eq!(expandir("hola {fecha", fijo(), ""), "hola {fecha");
+        assert_eq!(expandir("{", fijo(), ""), "{");
     }
 
     #[test]
     fn varios_marcadores_en_un_texto_se_resuelven_todos() {
         assert_eq!(
-            expandir("Hoy {date} a las {time} ({datetime}) {x}", fijo()),
+            expandir("Hoy {fecha} a las {hora} ({fechahora}) {x}", fijo(), ""),
             "Hoy 2026-12-22 a las 15:04 (2026-12-22 15:04) {x}"
         );
     }
@@ -431,7 +441,7 @@ mod tests {
     #[test]
     fn un_texto_sin_marcadores_no_cambia() {
         assert_eq!(
-            expandir("Calle Falsa 123, ñandú", fijo()),
+            expandir("Calle Falsa 123, ñandú", fijo(), ""),
             "Calle Falsa 123, ñandú"
         );
     }
@@ -439,15 +449,18 @@ mod tests {
     #[test]
     fn la_expansion_usa_el_reloj_pasado_y_no_la_hora_real() {
         let otro = Local.with_ymd_and_hms(2001, 1, 2, 3, 4, 5).unwrap();
-        assert_eq!(expandir("{datetime}", otro), "2001-01-02 03:04");
-        assert_ne!(expandir("{datetime}", otro), expandir("{datetime}", fijo()));
+        assert_eq!(expandir("{fechahora}", otro, ""), "2001-01-02 03:04");
+        assert_ne!(
+            expandir("{fechahora}", otro, ""),
+            expandir("{fechahora}", fijo(), "")
+        );
     }
 
     // --- El prefijo: `desprefijar` ------------------------------------------
 
     fn prefijos_con_letra() -> Prefijos {
         Prefijos {
-            fragmentos: 'l',
+            snippets: 'l',
             ..Prefijos::por_defecto()
         }
     }
@@ -483,34 +496,34 @@ mod tests {
     #[test]
     fn sin_nada_escrito_se_muestran_todos() {
         let f = con(&[("a", "1"), ("b", "2"), ("c", "3")]);
-        assert_eq!(responder("", &f, fijo(), 10).len(), 3);
-        assert_eq!(responder("   ", &f, fijo(), 10).len(), 3);
+        assert_eq!(responder("", &f, fijo(), "", 10).len(), 3);
+        assert_eq!(responder("   ", &f, fijo(), "", 10).len(), 3);
     }
 
     #[test]
     fn el_limite_se_respeta() {
         let f = con(&[("a", "1"), ("b", "2"), ("c", "3")]);
-        assert_eq!(responder("", &f, fijo(), 2).len(), 2);
-        assert!(responder("", &f, fijo(), 0).is_empty());
+        assert_eq!(responder("", &f, fijo(), "", 2).len(), 2);
+        assert!(responder("", &f, fijo(), "", 0).is_empty());
     }
 
     #[test]
     fn con_texto_filtra_por_disparador() {
         let f = con(&[("direccion", "Calle 1"), ("firma", "Saludos")]);
-        let filas = responder("dire", &f, fijo(), 10);
+        let filas = responder("dire", &f, fijo(), "", 10);
         assert_eq!(filas.len(), 1);
         assert!(filas[0].titulo.starts_with("direccion"));
-        assert!(responder("zzzz", &f, fijo(), 10).is_empty());
+        assert!(responder("zzzz", &f, fijo(), "", 10).is_empty());
     }
 
     #[test]
     fn la_fila_lleva_el_texto_expandido_en_el_id_y_los_datos_del_proveedor() {
-        let f = con(&[("fecha", "Hoy es {date}")]);
-        let filas = responder("fecha", &f, fijo(), 10);
+        let f = con(&[("fecha", "Hoy es {fecha}")]);
+        let filas = responder("fecha", &f, fijo(), "", 10);
         assert_eq!(filas.len(), 1);
         let fila = &filas[0];
         assert_eq!(fila.id, "Hoy es 2026-12-22");
-        assert_eq!(fila.origen, Origen::Fragmento);
+        assert_eq!(fila.origen, Origen::Snippet);
         assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.copiar"));
         assert!(fila.icono.is_some());
         assert!(fila.titulo.contains("Hoy es 2026-12-22"));
@@ -519,7 +532,7 @@ mod tests {
     #[test]
     fn la_vista_previa_colapsa_saltos_y_espacios_a_una_linea() {
         let f = con(&[("k", "uno\n\ndos   tres\tcuatro")]);
-        let fila = &responder("", &f, fijo(), 10)[0];
+        let fila = &responder("", &f, fijo(), "", 10)[0];
         assert_eq!(fila.titulo, "k  uno dos tres cuatro");
         // El id, en cambio, conserva el texto tal cual para copiarlo.
         assert_eq!(fila.id, "uno\n\ndos   tres\tcuatro");
@@ -529,7 +542,7 @@ mod tests {
     fn la_vista_previa_recorta_a_sesenta_con_puntos_suspensivos() {
         let largo = "a".repeat(200);
         let f = con(&[("k", largo.as_str())]);
-        let fila = &responder("", &f, fijo(), 10)[0];
+        let fila = &responder("", &f, fijo(), "", 10)[0];
         let vista = fila.titulo.strip_prefix("k  ").unwrap();
         assert_eq!(vista.chars().count(), 60);
         assert!(vista.ends_with('…'));
@@ -540,7 +553,7 @@ mod tests {
     fn un_texto_de_justo_sesenta_no_se_recorta() {
         let justo = "b".repeat(60);
         let f = con(&[("k", justo.as_str())]);
-        let fila = &responder("", &f, fijo(), 10)[0];
+        let fila = &responder("", &f, fijo(), "", 10)[0];
         assert_eq!(fila.titulo.strip_prefix("k  ").unwrap(), justo);
     }
 
@@ -548,7 +561,7 @@ mod tests {
     fn la_vista_previa_no_parte_un_caracter_de_varios_bytes() {
         let largo = "ñ".repeat(100);
         let f = con(&[("k", largo.as_str())]);
-        let fila = &responder("", &f, fijo(), 10)[0];
+        let fila = &responder("", &f, fijo(), "", 10)[0];
         let vista = fila.titulo.strip_prefix("k  ").unwrap();
         assert_eq!(vista.chars().count(), 60);
         assert!(vista.starts_with("ññ") && vista.ends_with('…'));
@@ -562,7 +575,7 @@ mod tests {
     impl Temporal {
         fn nueva(nombre: &str) -> Self {
             Self(std::env::temp_dir().join(format!(
-                "vasak-prism-fragmentos-{}-{nombre}",
+                "vasak-prism-snippets-{}-{nombre}",
                 std::process::id()
             )))
         }
@@ -609,5 +622,33 @@ mod tests {
         let f = desde_ruta(&t.0);
         assert_eq!(disparadores(&f), ["dir"]);
         assert_eq!(f.lista()[0].plantilla, "Calle 1");
+    }
+
+    // --- Los marcadores `{portapapeles}` y `{cursor}` ------------------------
+
+    #[test]
+    fn portapapeles_expande_al_contenido_que_se_le_pasa() {
+        assert_eq!(
+            expandir("hola {portapapeles}", fijo(), "mundo"),
+            "hola mundo"
+        );
+    }
+
+    #[test]
+    fn portapapeles_vacio_expande_a_nada() {
+        assert_eq!(expandir("{portapapeles}", fijo(), ""), "");
+    }
+
+    #[test]
+    fn la_fila_lleva_el_portapapeles_en_el_id() {
+        let f = con(&[("pega", "ver {portapapeles}")]);
+        let filas = responder("pega", &f, fijo(), "copiado", 10);
+        assert_eq!(filas.len(), 1);
+        assert_eq!(filas[0].id, "ver copiado");
+    }
+
+    #[test]
+    fn cursor_se_quita_sin_dejar_el_marcador_literal() {
+        assert_eq!(expandir("a {cursor} b", fijo(), ""), "a  b");
     }
 }
