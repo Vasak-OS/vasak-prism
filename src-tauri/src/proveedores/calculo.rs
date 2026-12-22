@@ -6,7 +6,7 @@
 
 use crate::catalogo::aplicacion::{Origen, Resultado};
 
-use super::{expresion, unidades};
+use super::{expresion, horarios, unidades};
 
 /// Una cuenta es una respuesta exacta a lo que se escribió, así que va primera.
 /// Cien es el techo de los puntajes de texto; esto queda por encima.
@@ -40,6 +40,13 @@ pub fn resolver(consulta: &str) -> Option<Resultado> {
 
     if consulta.is_empty() {
         return None;
+    }
+
+    // Antes que la cuenta, las zonas horarias: «3pm tokyo a londres», «ahora en
+    // tokyo». Su forma lleva el nombre de una zona, así que no se confunde con
+    // una cuenta ni con una conversión de unidades, y arma su propia fila.
+    if let Some(fila) = horarios::fila(consulta, forzada) {
+        return Some(fila);
     }
 
     // Primero la conversión: «2 m a cm» también parsea como una resta si se la
