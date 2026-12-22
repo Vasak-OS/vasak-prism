@@ -401,13 +401,6 @@ describe('el teclado', () => {
 				key: 'destino',
 				expected: '/home/pato/notas.md',
 			},
-			{
-				// El `id` de la fila es el PID: va tal cual al backend, que lo parsea.
-				row: fromProvider('proceso', '4242'),
-				comando: 'matar_proceso',
-				key: 'pid',
-				expected: '4242',
-			},
 		];
 
 		for (const scenario of scenarios) {
@@ -429,6 +422,103 @@ describe('el teclado', () => {
 			);
 			expect(loQueSePidio.filter((call) => call.comando === 'lanzar')).toHaveLength(0);
 		}
+	});
+
+	describe('cerrar un proceso pide confirmación', () => {
+		/** Una lista con filas de proceso; el `id` es el PID. */
+		async function conProcesos(...pids: string[]) {
+			contestar('buscar', async () => pids.map((pid) => fromProvider('proceso', pid)));
+			contestar('matar_proceso', async () => undefined);
+			view = mount(Launcher);
+			await type('x');
+			await sleep(AFTER_DELAY);
+			await settle();
+		}
+
+		function killRequests() {
+			return loQueSePidio.filter((call) => call.comando === 'matar_proceso');
+		}
+
+		function confirmationText() {
+			return view?.find('[role="alert"]').text() ?? '';
+		}
+
+		test('el primer Enter muestra el cartel y no cierra nada', async () => {
+			await conProcesos('4242');
+
+			await press('Enter');
+
+			expect(confirmationText()).toContain('lanzador.confirmarCierre');
+			expect(killRequests()).toHaveLength(0);
+			expect(wasHidden()).toBe(false);
+		});
+
+		test('el segundo Enter cierra el proceso y esconde la ventana', async () => {
+			await conProcesos('4242');
+
+			await press('Enter');
+			expect(killRequests()).toHaveLength(0);
+			await press('Enter');
+
+			// El `id` de la fila es el PID: va tal cual al backend, que lo parsea.
+			expect(killRequests()).toHaveLength(1);
+			expect(killRequests()[0]?.args.pid).toBe('4242');
+			expect(wasHidden()).toBe(true);
+		});
+
+		test('Escape cancela la confirmación sin cerrar ni esconder', async () => {
+			await conProcesos('4242');
+
+			await press('Enter');
+			await press('Escape');
+
+			expect(killRequests()).toHaveLength(0);
+			expect(wasHidden()).toBe(false);
+			expect(view?.find('[role="alert"]').exists()).toBe(false);
+		});
+
+		test('escribir cancela la confirmación', async () => {
+			await conProcesos('4242');
+
+			await press('Enter');
+			expect(view?.find('[role="alert"]').exists()).toBe(true);
+			await type('xy');
+			await settle();
+
+			expect(view?.find('[role="alert"]').exists()).toBe(false);
+			expect(killRequests()).toHaveLength(0);
+			expect(wasHidden()).toBe(false);
+		});
+
+		test('si el cierre falla se muestra el error y la ventana queda abierta', async () => {
+			await conProcesos('4242');
+			contestar('matar_proceso', async () => {
+				throw new Error('lanzador.cierreSinPermiso');
+			});
+
+			await press('Enter');
+			await press('Enter');
+
+			expect(killRequests()).toHaveLength(1);
+			expect(confirmationText()).toContain('lanzador.cierreSinPermiso');
+			expect(wasHidden()).toBe(false);
+		});
+
+		test('elegir otra fila con una confirmación pendiente confirma la nueva y no cierra la anterior', async () => {
+			await conProcesos('111', '222');
+
+			await press('Enter');
+			await press('ArrowDown');
+			await press('Enter');
+
+			expect(killRequests()).toHaveLength(0);
+			expect(confirmationText()).toContain('lanzador.confirmarCierre');
+
+			await press('Enter');
+
+			expect(killRequests()).toHaveLength(1);
+			expect(killRequests()[0]?.args.pid).toBe('222');
+		});
 	});
 
 	test('una fila de completar escribe en el campo y no cierra', async () => {

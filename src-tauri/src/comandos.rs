@@ -264,7 +264,7 @@ pub fn matar_proceso(pid: String) -> Result<(), String> {
     let pid = pid
         .trim()
         .parse::<u32>()
-        .map_err(|_| format!("«{pid}» no es un número de proceso"))?;
+        .map_err(|_| "lanzador.cierrePidInvalido".to_string())?;
     crate::proveedores::procesos::matar(pid)
 }
 
@@ -419,4 +419,52 @@ pub fn lanzar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> 
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matar_proceso_con_un_id_que_no_es_numero_devuelve_la_clave_de_pid_invalido() {
+        for id in ["", "abc", "-5", "12x", "1.5"] {
+            assert_eq!(
+                matar_proceso(id.to_string()),
+                Err("lanzador.cierrePidInvalido".to_string()),
+                "con «{id}»"
+            );
+        }
+    }
+
+    #[test]
+    fn matar_proceso_con_cero_o_fuera_de_rango_devuelve_la_clave_de_pid_invalido() {
+        for id in ["0", "4294967295", "2147483648"] {
+            assert_eq!(
+                matar_proceso(id.to_string()),
+                Err("lanzador.cierrePidInvalido".to_string()),
+                "con «{id}»"
+            );
+        }
+    }
+
+    #[test]
+    fn matar_proceso_recorta_los_espacios_y_cierra_el_proceso() {
+        let mut hijo = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        assert_eq!(matar_proceso(format!(" {} ", hijo.id())), Ok(()));
+        assert!(!hijo.wait().unwrap().success());
+    }
+
+    #[test]
+    fn matar_proceso_de_un_pid_que_ya_no_existe_devuelve_la_clave_de_ya_no_existe() {
+        let mut hijo = std::process::Command::new("true").spawn().unwrap();
+        let pid = hijo.id();
+        hijo.wait().unwrap();
+        assert_eq!(
+            matar_proceso(pid.to_string()),
+            Err("lanzador.cierreYaNoExiste".to_string())
+        );
+    }
 }

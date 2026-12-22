@@ -18,4 +18,9 @@ lanzador:
   ventanaAbierta: Open window
   cerrarProceso: "Enter closes the process (PID {0})"
   liberarPuerto: "Listening on port {0} · Enter closes it"
+  confirmarCierre: "Close {0}? (PID {1}) · Enter confirms · Esc cancels"
+  cierrePidInvalido: That isn't a valid process number
+  cierreSinPermiso: You don't have permission to close that process
+  cierreYaNoExiste: That process no longer exists
+  cierreFallo: The process couldn't be closed
   nada: Nothing by that name

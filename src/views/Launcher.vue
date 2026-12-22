@@ -24,6 +24,7 @@ import { SearchField } from '@vasakgroup/vue-libvasak';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import ResultList, { RESULT_LIST_ID, resultOptionId } from '@/components/ResultList.vue';
 import { buscar, elegir as chooseInBackend, esconder, type Resultado } from '@/servicios/busqueda';
+import { interpolar } from '@/tools/interpolar';
 
 /** Lo que se espera entre la tecla y la consulta. */
 const DELAY = 40;
@@ -34,6 +35,27 @@ const query = ref('');
 const results = ref<Resultado[]>([]);
 const selected = ref(0);
 const field = ref<InstanceType<typeof SearchField> | null>(null);
+
+/**
+ * El proceso que espera confirmación. Cerrar un proceso no pasa de una: elegirlo
+ * lo deja acá y muestra el cartel, y recién elegirlo de nuevo lo cierra. `null`
+ * cuando no hay nada por confirmar.
+ */
+const confirming = ref<Resultado | null>(null);
+
+/**
+ * El error de la última acción que falló, para mostrarlo en vez de esconder la
+ * ventana en silencio. Es una clave de i18n que manda el backend; vacío si no
+ * hay error que mostrar.
+ */
+const actionError = ref('');
+
+/** El cartel de confirmación, con el nombre y el PID del proceso a cerrar. */
+const confirmMessage = computed(() =>
+	confirming.value
+		? interpolar(t('lanzador.confirmarCierre'), confirming.value.titulo, confirming.value.id)
+		: ''
+);
 
 /** La opción marcada, para que un lector de pantalla la diga sin sacar el foco del campo. */
 const activeOptionId = computed(() =>
@@ -69,6 +91,9 @@ async function runQuery(text: string) {
 
 function onType(text: string) {
 	query.value = text;
+	// Escribir descarta cualquier confirmación o error que haya quedado: la
+	// atención ya está en otra búsqueda.
+	cancelConfirm();
 
 	if (timer) clearTimeout(timer);
 	timer = setTimeout(() => runQuery(query.value), DELAY);
@@ -90,22 +115,55 @@ async function choose(index: number) {
 	// para cuando lo escrito todavía no alcanza —un bang a medias— y ofrecerle a
 	// alguien que siga escribiendo es más útil que no ofrecerle nada.
 	if (result.origen === 'completar') {
+		cancelConfirm();
 		query.value = result.id;
 		field.value?.focus();
 		await runQuery(query.value);
 		return;
 	}
 
+	// Un proceso no se cierra de una: la primera elección pide confirmación y la
+	// segunda —sobre la misma fila— la ejecuta. El issue #82 pide confirmar
+	// antes de matar, y además achica la ventana del PID reusado. Elegir otra
+	// fila mientras hay una confirmación pendiente la reemplaza, no ejecuta a
+	// ciegas lo que estaba marcado.
+	if (result.origen === 'proceso' && confirming.value?.id !== result.id) {
+		confirming.value = result;
+		actionError.value = '';
+		return;
+	}
+
 	try {
 		await chooseInBackend(result);
 	} catch (error) {
-		// Se esconde igual: dejar la ventana abierta con la consulta puesta
-		// parece que no se apretó nada. Lo que falló va al diario y no a la cara
-		// del usuario, que a esta altura ya está mirando otra cosa.
+		// Un proceso que no se pudo cerrar se lo dice al usuario y la ventana
+		// queda abierta: un «no tenés permiso» o un «ya no existe» que se esconde
+		// sin dejar rastro parece que se cerró (decisión 2: nunca roto). El
+		// backend manda una clave de i18n como mensaje.
+		if (result.origen === 'proceso') {
+			actionError.value = mensajeDeError(error);
+			confirming.value = null;
+			return;
+		}
+		// El resto se esconde igual: dejar la ventana abierta con la consulta
+		// puesta parece que no se apretó nada, y a esta altura ya se mira otra
+		// cosa. Lo que falló va al diario.
 		console.error('No se pudo abrir', result.id, error);
 	}
 
 	await close();
+}
+
+/** Saca el mensaje de un rechazo de `invoke`: Tauri rechaza con la cadena que
+ *  devolvió Rust, pero una prueba puede lanzar un `Error`. */
+function mensajeDeError(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** Olvida la confirmación pendiente y el error mostrado. */
+function cancelConfirm() {
+	confirming.value = null;
+	actionError.value = '';
 }
 
 /** Deja la ventana como recién abierta, sin tocarla. */
@@ -113,6 +171,7 @@ function reset() {
 	query.value = '';
 	results.value = [];
 	selected.value = 0;
+	cancelConfirm();
 	// La consulta que estuviera en vuelo ya no interesa: si contestara después
 	// de reabrir, aparecerían los resultados de la búsqueda anterior sobre un
 	// campo vacío.
@@ -140,7 +199,14 @@ function onKey(event: KeyboardEvent) {
 			break;
 		case 'Escape':
 			event.preventDefault();
-			close();
+			// Con una confirmación pendiente, Escape la cancela y deja la ventana
+			// abierta: es la salida de «no, no lo cierres». Sin nada pendiente,
+			// esconde como siempre.
+			if (confirming.value) {
+				cancelConfirm();
+			} else {
+				close();
+			}
 			break;
 	}
 }
@@ -216,6 +282,25 @@ onBeforeUnmount(() => {
            búsqueda vieja, que no tenía ni atajo. -->
       <p v-else class="px-4 py-4 text-center text-xs text-tx-muted">
         {{ t('lanzador.prefijos') }}
+      </p>
+
+      <!-- Cerrar un proceso no pasa de un Enter: este cartel dice qué se va a
+           cerrar y cómo seguir o echarse atrás. El color es el `warning` del
+           esquema del sistema, no uno literal (decisión 8). -->
+      <p
+        v-if="confirming"
+        class="border-t border-ui-line-weak px-4 py-2.5 text-center text-sm text-status-warning"
+        role="alert">
+        {{ confirmMessage }}
+      </p>
+
+      <!-- Un cierre que falló se dice, no se esconde en silencio (decisión 2:
+           nunca roto). `actionError` es una clave de i18n que manda el backend. -->
+      <p
+        v-else-if="actionError"
+        class="border-t border-ui-line-weak px-4 py-2.5 text-center text-sm text-status-error"
+        role="alert">
+        {{ t(actionError) }}
       </p>
     </div>
   </div>

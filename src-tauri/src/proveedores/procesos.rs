@@ -44,9 +44,12 @@ const ICONO_PUERTO: &str = "network-wired";
 /// escucha conexiones. Es el que ocupa un puerto que a alguien le interesa
 /// liberar.
 const TCP_LISTEN: u8 = 0x0A;
-/// El estado de un socket UDP en `/proc/net/udp` (hexadecimal `07`): no hay
-/// «escuchar» en UDP, un socket con el puerto reservado está así.
-const UDP_ABIERTO: u8 = 0x07;
+/// Los estados de un socket UDP que ocupa su puerto. No hay «escuchar» en UDP:
+/// un socket recién abierto está en `07` (sin par remoto), y después de un
+/// `connect()` pasa a `01` conservando el mismo puerto. Los dos lo reservan, así
+/// que los dos cuentan: filtrar sólo `07` escondería al dueño de un socket
+/// conectado.
+const UDP_ESTADOS: [u8; 2] = [0x07, 0x01];
 
 /// Un proceso, con lo justo para mostrarlo y cerrarlo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,9 +141,11 @@ pub fn nombre_de_proceso(cmdline: &[u8], comm: &str) -> String {
 /// Los procesos cuyo nombre o PID coincide con lo escrito, ordenados y armados
 /// como filas.
 ///
-/// Un texto que es todo dígitos busca por PID: igual exacto manda, y que empiece
-/// con lo escrito cuenta menos. Cualquier otro texto busca por nombre con el
-/// mismo puntaje que el resto del lanzador, así «fire» encuentra a Firefox.
+/// Un texto que es todo dígitos busca **sólo** por PID: el exacto manda y el que
+/// empieza con lo escrito cuenta menos, y el nombre no entra —si «7» también
+/// puntuara nombres, un proceso llamado «7z» le ganaría al PID 7—. Cualquier
+/// otro texto busca por nombre con el mismo puntaje que el resto del lanzador,
+/// así «fire» encuentra a Firefox.
 pub fn coincidencias(procesos: &[Proceso], texto: &str, limite: usize) -> Vec<Resultado> {
     let texto = texto.trim();
     if texto.is_empty() {
@@ -151,8 +156,11 @@ pub fn coincidencias(procesos: &[Proceso], texto: &str, limite: usize) -> Vec<Re
     let mut filas: Vec<Resultado> = procesos
         .iter()
         .filter_map(|proceso| {
-            let por_nombre = puntaje::puntaje(texto, &proceso.nombre);
-            let base = por_nombre.max(puntaje_de_pid(proceso.pid, texto, por_pid));
+            let base = if por_pid {
+                puntaje_de_pid(proceso.pid, texto)
+            } else {
+                puntaje::puntaje(texto, &proceso.nombre)
+            };
             (base > 0.0).then(|| fila_de_proceso(proceso, base))
         })
         .collect();
@@ -167,12 +175,9 @@ pub fn coincidencias(procesos: &[Proceso], texto: &str, limite: usize) -> Vec<Re
     filas
 }
 
-/// Cuánto vale la coincidencia por PID. Cero si lo escrito no es un número o no
-/// pega con este PID.
-fn puntaje_de_pid(pid: u32, texto: &str, por_pid: bool) -> f64 {
-    if !por_pid {
-        return 0.0;
-    }
+/// Cuánto vale la coincidencia por PID. Cero si no pega con este PID. Se llama
+/// sólo cuando lo escrito es todo dígitos.
+fn puntaje_de_pid(pid: u32, texto: &str) -> f64 {
     let pid = pid.to_string();
     if pid == texto {
         100.0
@@ -348,10 +353,13 @@ fn armar(
     match interpretar(resto) {
         Consulta::Vacia => Vec::new(),
         Consulta::Texto(texto) => coincidencias(procesos, texto, limite),
-        Consulta::Puerto(puerto) => match buscar_puerto(puerto) {
-            Some(proceso) => vec![fila_de_puerto(&proceso, puerto)],
-            None => Vec::new(),
-        },
+        // Con límite cero no se devuelve nada, ni se va a buscar quién ocupa el
+        // puerto: `comandos::buscar` devuelve estas filas tal cual, sin pasar
+        // por su propio recorte, así que el límite se respeta acá.
+        Consulta::Puerto(_) if limite == 0 => Vec::new(),
+        Consulta::Puerto(puerto) => buscar_puerto(puerto)
+            .map(|proceso| vec![fila_de_puerto(&proceso, puerto)])
+            .unwrap_or_default(),
     }
 }
 
@@ -361,19 +369,21 @@ fn proceso_del_puerto(proc: &Path, puerto: u16, lista: &[Proceso]) -> Option<Pro
     Some(proceso_de(proc, pid, lista))
 }
 
-/// El proceso de un PID, de la lista cacheada o, si no está ahí, leyéndolo.
+/// El proceso de un PID que ocupa un puerto: su nombre de ahora.
 ///
-/// Puede no estar en la caché: la lista tiene hasta dos segundos y un servidor
-/// recién levantado entra en ese hueco. Se lee del momento; si tampoco está, el
-/// PID solo alcanza para mostrar la fila.
+/// Se lee del `/proc` del momento y no de la caché: el PID lo acaba de encontrar
+/// un escaneo fresco de `/proc/net`, y en los dos segundos que la lista puede
+/// tener de atraso ese PID pudo haber sido reusado o haber hecho `exec` de otro
+/// programa. Mostrar el nombre viejo antes de una acción que lo cierra sería
+/// etiquetar mal lo que se va a matar. Si no se puede leer, cae a la lista
+/// cacheada; si tampoco está, el PID solo alcanza para mostrar la fila.
 fn proceso_de(proc: &Path, pid: u32, lista: &[Proceso]) -> Proceso {
-    if let Some(proceso) = lista.iter().find(|proceso| proceso.pid == pid) {
-        return proceso.clone();
-    }
-    leer_proceso(proc, pid).unwrap_or(Proceso {
-        pid,
-        nombre: format!("PID {pid}"),
-    })
+    leer_proceso(proc, pid)
+        .or_else(|| lista.iter().find(|proceso| proceso.pid == pid).cloned())
+        .unwrap_or(Proceso {
+            pid,
+            nombre: format!("PID {pid}"),
+        })
 }
 
 /// Recorre el árbol de `/proc` y arma la lista de procesos.
@@ -409,21 +419,22 @@ fn leer_proceso(proc: &Path, pid: u32) -> Option<Proceso> {
 /// El PID que ocupa un puerto, o `None` si no lo ocupa nadie que se pueda cerrar.
 ///
 /// Mira los cuatro archivos de `<proc>/net` —TCP y UDP, IPv4 e IPv6—, saca el
-/// inodo del socket que tiene el puerto, y busca ese inodo entre los descriptores
-/// abiertos de cada proceso. El TCP que escucha va primero: es el caso normal de
-/// «el puerto está ocupado».
+/// inodo del socket que tiene el puerto, y busca su dueño entre los descriptores
+/// abiertos de cada proceso. Prueba los inodos en orden —el TCP que escucha
+/// primero, que es el caso normal— y se queda con el **primero cuyo dueño se
+/// puede resolver**: si el primer socket es de otro usuario y sus descriptores
+/// no se pueden mirar, sigue con el siguiente en vez de rendirse, que si no
+/// dejaría sin contestar un puerto que sí tiene un dueño visible en otra tabla.
 fn pid_en_puerto(proc: &Path, puerto: u16) -> Option<u32> {
     let net = proc.join("net");
-    let inodo = ["tcp", "tcp6"]
-        .iter()
-        .find_map(|archivo| leer_inodo(&net.join(archivo), puerto, &[TCP_LISTEN]))
-        .or_else(|| {
-            ["udp", "udp6"]
-                .iter()
-                .find_map(|archivo| leer_inodo(&net.join(archivo), puerto, &[UDP_ABIERTO]))
-        })?;
+    let tcp = ["tcp", "tcp6"]
+        .into_iter()
+        .filter_map(|archivo| leer_inodo(&net.join(archivo), puerto, &[TCP_LISTEN]));
+    let udp = ["udp", "udp6"]
+        .into_iter()
+        .filter_map(|archivo| leer_inodo(&net.join(archivo), puerto, &UDP_ESTADOS));
 
-    pid_del_inodo(proc, inodo)
+    tcp.chain(udp).find_map(|inodo| pid_del_inodo(proc, inodo))
 }
 
 /// Lee un archivo de `net` y saca el inodo del puerto, si está.
@@ -477,7 +488,7 @@ pub fn matar(pid: u32) -> Result<(), String> {
     // pega a todo el grupo y `kill(-1, …)` a todos los procesos: dejar pasar un
     // cero o un número gigante que se envuelve sería un desastre silencioso.
     if pid < 1 || pid > i32::MAX as u32 {
-        return Err(format!("«{pid}» no es un número de proceso"));
+        return Err("lanzador.cierrePidInvalido".to_string());
     }
 
     // SAFETY: `kill` no toca memoria de este proceso; con el PID validado, lo
@@ -487,15 +498,14 @@ pub fn matar(pid: u32) -> Result<(), String> {
         return Ok(());
     }
 
-    let error = std::io::Error::last_os_error();
-    let mensaje = match error.raw_os_error() {
-        Some(codigo) if codigo == libc::EPERM => {
-            "no tenés permiso para cerrar ese proceso (es de otro usuario)".to_string()
-        }
-        Some(codigo) if codigo == libc::ESRCH => "ese proceso ya no existe".to_string(),
-        _ => format!("no se pudo cerrar el proceso: {error}"),
+    // El error se devuelve como clave de i18n, no como prosa: lo muestra el
+    // lanzador, que está traducido, igual que los subtítulos de las filas.
+    let clave = match std::io::Error::last_os_error().raw_os_error() {
+        Some(codigo) if codigo == libc::EPERM => "lanzador.cierreSinPermiso",
+        Some(codigo) if codigo == libc::ESRCH => "lanzador.cierreYaNoExiste",
+        _ => "lanzador.cierreFallo",
     };
-    Err(mensaje)
+    Err(clave.to_string())
 }
 
 #[cfg(test)]
@@ -665,6 +675,26 @@ mod tests {
     }
 
     #[test]
+    fn un_numero_busca_solo_por_pid_y_no_por_nombre() {
+        // «7z» tiene el PID 9000: por nombre empieza con «7», y antes le ganaba
+        // (o le competía) al PID 7 de verdad. Con un número, el nombre no entra.
+        let procesos = vec![
+            proceso(9000, "7z"),
+            proceso(7, "init"),
+            proceso(70, "zzz"),
+            proceso(8, "7zip-helper"),
+        ];
+        let filas = coincidencias(&procesos, "7", 10);
+        assert_eq!(pids(&filas), vec!["7", "70"]);
+    }
+
+    #[test]
+    fn un_numero_sin_ese_pid_no_devuelve_al_proceso_que_lo_lleva_en_el_nombre() {
+        let procesos = vec![proceso(9000, "7z"), proceso(1, "systemd")];
+        assert!(coincidencias(&procesos, "7", 10).is_empty());
+    }
+
+    #[test]
     fn respeta_el_limite() {
         let filas = coincidencias(&lista(), "firefox", 1);
         assert_eq!(filas.len(), 1);
@@ -765,6 +795,9 @@ mod tests {
     const SIN_DUENO_9000: &str = "   3: 00000000:2328 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 0 1 0000000000000000 100 0 0 10 0";
     const UDP_5353: &str = "  10: 00000000:14E9 00000000:0000 07 00000000:00000000 00:00000000 00000000   100        0 88888 2 0000000000000000 0";
 
+    /// Un socket UDP que hizo `connect()`: sigue ocupando el puerto, en estado `01`.
+    const UDP_CONECTADO_5353: &str = "  11: 0100007F:14E9 0100007F:0035 01 00000000:00000000 00:00000000 00000000   100        0 99999 2 0000000000000000 0";
+
     fn tcp() -> String {
         [
             ENCABEZADO,
@@ -796,8 +829,16 @@ mod tests {
     fn una_fila_udp_se_parsea_con_su_estado() {
         let fila = parsear_fila_net(UDP_5353).unwrap();
         assert_eq!(fila.puerto, 5353);
-        assert_eq!(fila.estado, UDP_ABIERTO);
+        assert_eq!(fila.estado, 0x07);
         assert_eq!(fila.inodo, 88888);
+    }
+
+    #[test]
+    fn una_fila_udp_conectada_se_parsea_con_el_estado_01() {
+        let fila = parsear_fila_net(UDP_CONECTADO_5353).unwrap();
+        assert_eq!(fila.puerto, 5353);
+        assert_eq!(fila.estado, 0x01);
+        assert_eq!(fila.inodo, 99999);
     }
 
     #[test]
@@ -848,7 +889,7 @@ mod tests {
     #[test]
     fn solo_matchean_los_estados_pedidos() {
         let udp = [ENCABEZADO, UDP_5353].join("\n");
-        assert_eq!(inodo_en_puerto(&udp, 5353, &[UDP_ABIERTO]), Some(88888));
+        assert_eq!(inodo_en_puerto(&udp, 5353, &[0x07]), Some(88888));
         assert_eq!(inodo_en_puerto(&udp, 5353, &[TCP_LISTEN]), None);
     }
 
@@ -885,6 +926,20 @@ mod tests {
             10,
         );
         assert_eq!(filas, vec![fila_de_puerto(&proceso(777, "node"), 3000)]);
+    }
+
+    #[test]
+    fn armar_con_limite_cero_y_un_puerto_ocupado_no_devuelve_filas() {
+        let ocupado = |_| Some(proceso(777, "node"));
+        assert!(armar(":3000", &lista(), ocupado, 0).is_empty());
+        // Con lugar para una fila, la misma consulta sí contesta.
+        assert_eq!(armar(":3000", &lista(), ocupado, 1).len(), 1);
+    }
+
+    #[test]
+    fn armar_con_limite_cero_no_va_a_buscar_el_puerto() {
+        let filas = armar(":3000", &lista(), |_| panic!("no tenía que buscar"), 0);
+        assert!(filas.is_empty());
     }
 
     #[test]
@@ -1020,8 +1075,33 @@ mod tests {
     // --- proceso_de ------------------------------------------------------------
 
     #[test]
-    fn proceso_de_usa_la_lista_sin_leer_el_disco() {
-        // La raíz no existe: si leyera el disco no encontraría nada.
+    fn proceso_de_prefiere_lo_que_dice_el_disco_ahora_a_la_lista_cacheada() {
+        // La lista tiene un nombre viejo para el PID (se reusó o hizo `exec`):
+        // la fila de un puerto muestra el de ahora, que es lo que se va a matar.
+        let arbol = Arbol::nuevo("de-fresco");
+        arbol.proceso(1234, "nuevo", b"/usr/bin/nuevo\0");
+        assert_eq!(
+            proceso_de(arbol.ruta(), 1234, &lista()),
+            proceso(1234, "nuevo")
+        );
+    }
+
+    #[test]
+    fn la_fila_del_puerto_muestra_el_nombre_fresco_y_no_el_de_la_lista() {
+        let arbol = Arbol::nuevo("puerto-fresco");
+        arbol.net("tcp", &[ESCUCHA_8080]);
+        arbol.proceso(1234, "nuevo", b"/usr/bin/nuevo\0");
+        arbol.socket(1234, 3, 55555);
+
+        assert_eq!(
+            proceso_del_puerto(arbol.ruta(), 8080, &lista()),
+            Some(proceso(1234, "nuevo"))
+        );
+    }
+
+    #[test]
+    fn proceso_de_cae_a_la_lista_si_no_puede_leer_el_disco() {
+        // La raíz no existe: no hay nada que leer, queda lo cacheado.
         let arbol = Arbol::nuevo("de-lista");
         let ausente = arbol.ruta().join("no-existe");
         assert_eq!(
@@ -1031,7 +1111,7 @@ mod tests {
     }
 
     #[test]
-    fn proceso_de_lee_el_arbol_si_no_esta_en_la_lista() {
+    fn proceso_de_lee_el_arbol_aunque_no_este_en_la_lista() {
         let arbol = Arbol::nuevo("de-arbol");
         arbol.proceso(555, "node", b"/usr/bin/node\0server.js\0");
         assert_eq!(
@@ -1082,6 +1162,30 @@ mod tests {
         arbol.socket(600, 12, 88888);
 
         assert_eq!(pid_en_puerto(arbol.ruta(), 5353), Some(600));
+    }
+
+    #[test]
+    fn el_pid_del_puerto_udp_conectado_tambien_se_encuentra() {
+        let arbol = Arbol::nuevo("udp-conectado");
+        arbol.net("udp", &[UDP_CONECTADO_5353]);
+        arbol.proceso(610, "cliente-dns", b"");
+        arbol.socket(610, 7, 99999);
+
+        assert_eq!(pid_en_puerto(arbol.ruta(), 5353), Some(610));
+    }
+
+    #[test]
+    fn si_el_primer_socket_no_tiene_dueno_visible_sigue_con_el_siguiente() {
+        // El socket de `tcp` es de otro usuario: nadie visible lo tiene abierto.
+        // El de `tcp6`, mismo puerto, sí tiene dueño: no hay que rendirse antes.
+        let arbol = Arbol::nuevo("sigue");
+        let tcp_3000 = ESCUCHA_8080.replace("1F90", "0BB8");
+        arbol.net("tcp", &[tcp_3000.as_str()]);
+        arbol.net("tcp6", &[ESCUCHA_V6_3000]);
+        arbol.proceso(500, "servidor-v6", b"");
+        arbol.socket(500, 3, 77777);
+
+        assert_eq!(pid_en_puerto(arbol.ruta(), 3000), Some(500));
     }
 
     #[test]
@@ -1173,19 +1277,55 @@ mod tests {
         assert_eq!(proceso_del_puerto(arbol.ruta(), 9, &[]), None);
     }
 
-    // --- matar: sólo la validación del rango ----------------------------------
+    // --- matar: errores como claves de i18n ----------------------------------
 
     #[test]
     fn matar_rechaza_el_pid_cero_antes_de_la_llamada_de_sistema() {
-        let error = matar(0).unwrap_err();
-        assert!(error.contains("no es un número de proceso"), "{error}");
+        assert_eq!(matar(0).unwrap_err(), "lanzador.cierrePidInvalido");
     }
 
     #[test]
     fn matar_rechaza_un_pid_que_no_entra_en_un_pid_t() {
         // Envuelto a `pid_t` sería negativo: `kill(-1, …)` le pega a todos.
-        let error = matar(i32::MAX as u32 + 1).unwrap_err();
-        assert!(error.contains("no es un número de proceso"), "{error}");
-        assert!(matar(u32::MAX).is_err());
+        assert_eq!(
+            matar(i32::MAX as u32 + 1).unwrap_err(),
+            "lanzador.cierrePidInvalido"
+        );
+        assert_eq!(matar(u32::MAX).unwrap_err(), "lanzador.cierrePidInvalido");
+    }
+
+    #[test]
+    fn matar_un_proceso_propio_lo_cierra() {
+        let mut hijo = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        assert_eq!(matar(hijo.id()), Ok(()));
+        let estado = hijo.wait().unwrap();
+        assert!(!estado.success(), "el hijo tenía que morir por la señal");
+    }
+
+    #[test]
+    fn matar_un_proceso_que_ya_no_existe_dice_que_ya_no_existe() {
+        // Un hijo ya recogido: su PID no existe (y no se reusa en el acto).
+        let mut hijo = std::process::Command::new("true").spawn().unwrap();
+        let pid = hijo.id();
+        hijo.wait().unwrap();
+        assert_eq!(matar(pid).unwrap_err(), "lanzador.cierreYaNoExiste");
+    }
+
+    #[test]
+    fn matar_un_proceso_de_otro_usuario_dice_que_no_hay_permiso() {
+        use std::os::unix::fs::MetadataExt;
+        // El PID 1 es de root: sin ser root, `kill` da EPERM. Si el 1 es nuestro
+        // (un contenedor, o corremos como root) la señal le llegaría de verdad,
+        // así que no se prueba.
+        let dueno = std::fs::metadata("/proc/1").map(|m| m.uid());
+        // SAFETY: `geteuid` no tiene precondiciones ni toca memoria.
+        let yo = unsafe { libc::geteuid() };
+        if dueno.map(|uid| uid == yo).unwrap_or(true) {
+            return;
+        }
+        assert_eq!(matar(1).unwrap_err(), "lanzador.cierreSinPermiso");
     }
 }
