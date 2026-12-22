@@ -199,6 +199,44 @@ pub fn expandir(plantilla: &str, ahora: DateTime<Local>, portapapeles: &str) -> 
     salida
 }
 
+/// Si la plantilla usa de verdad el marcador `{portapapeles}`.
+///
+/// Mismas reglas de escape que `expandir`: `{{portapapeles}}` es el literal
+/// `{portapapeles}` y no cuenta, y un `{portapapeles` sin cerrar tampoco. Sirve
+/// para que el gate de `comandos::buscar` lea el portapapeles sólo cuando algún
+/// fragmento lo va a expandir, y no en cada tecla por un marcador escapado.
+pub fn usa_portapapeles(plantilla: &str) -> bool {
+    let mut caracteres = plantilla.chars().peekable();
+
+    while let Some(c) = caracteres.next() {
+        match c {
+            '{' if caracteres.peek() == Some(&'{') => {
+                caracteres.next();
+            }
+            '}' if caracteres.peek() == Some(&'}') => {
+                caracteres.next();
+            }
+            '{' => {
+                let mut nombre = String::new();
+                let mut cerrado = false;
+                for d in caracteres.by_ref() {
+                    if d == '}' {
+                        cerrado = true;
+                        break;
+                    }
+                    nombre.push(d);
+                }
+                if cerrado && nombre == "portapapeles" {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    false
+}
+
 /// El texto expandido comprimido a una línea para el título de la fila.
 ///
 /// Los saltos de línea y los espacios seguidos se colapsan a uno solo —un
@@ -660,6 +698,51 @@ mod tests {
         let f = con(&[("pega", "{portapapeles}")]);
         let filas = responder("pega", &f, fijo(), "{fecha}", 10);
         assert_eq!(filas[0].id, "{fecha}");
+    }
+
+    #[test]
+    fn usa_portapapeles_detecta_el_marcador_real() {
+        assert!(usa_portapapeles("{portapapeles}"));
+        assert!(usa_portapapeles("hola {fecha} {portapapeles}"));
+        assert!(usa_portapapeles("{portapapeles} y {portapapeles}"));
+    }
+
+    #[test]
+    fn usa_portapapeles_ignora_el_marcador_escapado() {
+        // `{{portapapeles}}` expande al literal `{portapapeles}`: no lee nada.
+        assert!(!usa_portapapeles("{{portapapeles}}"));
+        assert!(!usa_portapapeles("texto {{portapapeles}} más texto"));
+        // Escapado seguido de uno real: sólo el real cuenta.
+        assert!(usa_portapapeles("{{portapapeles}} {portapapeles}"));
+    }
+
+    #[test]
+    fn usa_portapapeles_ignora_lo_que_no_es_el_marcador() {
+        for plantilla in [
+            "",
+            "texto plano",
+            "{portapapeles",
+            "portapapeles}",
+            "{portapapelesx}",
+            "{papelera}",
+            "{fecha} {hora}",
+        ] {
+            assert!(!usa_portapapeles(plantilla), "con «{plantilla}»");
+        }
+    }
+
+    #[test]
+    fn usa_portapapeles_coincide_con_lo_que_expandir_realmente_inserta() {
+        // Si el gate dice que no, `expandir` no puede dejar pasar el contenido.
+        for plantilla in ["{{portapapeles}}", "{portapapeles", "{portapapelesx}"] {
+            assert!(!usa_portapapeles(plantilla));
+            assert!(
+                !expandir(plantilla, fijo(), "SECRETO").contains("SECRETO"),
+                "con «{plantilla}»"
+            );
+        }
+        assert!(usa_portapapeles("{portapapeles}"));
+        assert!(expandir("{portapapeles}", fijo(), "SECRETO").contains("SECRETO"));
     }
 
     #[test]

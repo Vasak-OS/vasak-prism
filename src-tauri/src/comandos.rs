@@ -125,7 +125,7 @@ pub fn buscar(
             .snippets
             .lista()
             .iter()
-            .any(|s| s.plantilla.contains("{portapapeles}"))
+            .any(|s| crate::proveedores::snippets::usa_portapapeles(&s.plantilla))
         {
             leer_portapapeles()
         } else {
@@ -425,28 +425,78 @@ pub fn copiar(texto: String) -> Result<(), String> {
 /// Arma el `wl-paste` con el que se lee el portapapeles para `{portapapeles}`.
 ///
 /// Separado para poder comprobar sus argumentos sin leer el portapapeles real.
-/// `--no-newline` evita el salto de línea que `wl-paste` agrega al final; sin
-/// `--type`, toma el texto tal cual esté ofrecido.
+/// `--no-newline` evita el salto de línea que `wl-paste` agrega al final.
+/// `--type text` lo restringe a texto: un portapapeles que sólo ofrece una imagen
+/// no se cuela como bytes crudos convertidos a UTF-8 con pérdida.
 fn comando_pegar() -> std::process::Command {
     use std::process::{Command, Stdio};
 
     let mut comando = Command::new("wl-paste");
-    comando.args(["--no-newline"]).stderr(Stdio::null());
+    comando
+        .args(["--no-newline", "--type", "text"])
+        .stderr(Stdio::null());
     comando
 }
 
-/// Lee el portapapeles como texto, o una cadena vacía si está vacío o no hay
-/// texto que leer.
+/// Cuántos bytes del portapapeles se leen como mucho. Un fragmento razonable no
+/// necesita más, y el tope evita que una transferencia enorme coma memoria antes
+/// de que el límite de resultados aplique.
+const TOPE_PORTAPAPELES: u64 = 1 << 20; // 1 MiB
+
+/// Cuánto se espera a `wl-paste` antes de desistir. Si el dueño del portapapeles
+/// deja la transferencia abierta, la búsqueda del lanzador no se puede colgar por
+/// eso: al vencerse se mata al proceso y `{portapapeles}` expande a vacío.
+const ESPERA_PORTAPAPELES: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Lee el portapapeles como texto, o una cadena vacía si está vacío, no ofrece
+/// texto, falla, o no contesta a tiempo.
 ///
-/// `wl-paste` sale con error cuando el portapapeles está vacío o no ofrece
-/// texto; en ese caso el fragmento expande `{portapapeles}` a nada, que es lo
-/// razonable. No es una condición de error del lanzador.
+/// `wl-paste` sale con error cuando el portapapeles está vacío o no ofrece texto;
+/// en ese caso `{portapapeles}` expande a nada, que es lo razonable. La lectura va
+/// con tope de bytes y con deadline —y se mata al proceso si se vence— para que ni
+/// una transferencia enorme ni una que no cierra puedan colgar la búsqueda, que
+/// espera esto antes de filtrar.
 fn leer_portapapeles() -> String {
-    match comando_pegar().output() {
-        Ok(salida) if salida.status.success() => {
-            String::from_utf8_lossy(&salida.stdout).into_owned()
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    let mut hijo = match comando_pegar().stdout(Stdio::piped()).spawn() {
+        Ok(hijo) => hijo,
+        Err(_) => return String::new(),
+    };
+
+    // La salida se lee en otro hilo: así una lectura que se queda esperando no
+    // bloquea el reloj del deadline, y matar al hijo corta ese `read`.
+    let salida = hijo.stdout.take();
+    let lector = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = salida {
+            let _ = s.take(TOPE_PORTAPAPELES).read_to_end(&mut buf);
         }
-        _ => String::new(),
+        buf
+    });
+
+    let inicio = Instant::now();
+    loop {
+        match hijo.try_wait() {
+            Ok(Some(estado)) => {
+                let buf = lector.join().unwrap_or_default();
+                return if estado.success() {
+                    String::from_utf8_lossy(&buf).into_owned()
+                } else {
+                    String::new()
+                };
+            }
+            Ok(None) if inicio.elapsed() >= ESPERA_PORTAPAPELES => {
+                let _ = hijo.kill();
+                let _ = hijo.wait();
+                let _ = lector.join();
+                return String::new();
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => return String::new(),
+        }
     }
 }
 
@@ -522,6 +572,19 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert!(args.contains(&"--no-newline".to_string()), "args: {args:?}");
+    }
+
+    #[test]
+    fn pegar_pide_solo_texto_para_no_colar_una_imagen_como_bytes() {
+        let comando = comando_pegar();
+        let args: Vec<String> = comando
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2).any(|w| w == ["--type", "text"]),
+            "faltan `--type text` en {args:?}"
+        );
     }
 
     #[test]

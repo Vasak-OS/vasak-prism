@@ -127,7 +127,7 @@ watch(
         <ResultRow
           v-for="(result, position) in visible"
           :id="resultOptionId(rows.primera + position)"
-          :key="`${result.id}#${result.accion ?? ''}`"
+          :key="`${rows.primera + position}#${result.id}#${result.accion ?? ''}`"
           :result="result"
           :height="RESULT_ROW_HEIGHT"
           :selected="rows.primera + position === selected"
