@@ -690,8 +690,42 @@ mod tests {
     #[test]
     fn nombrando_la_zona_contesta_sin_el_igual() {
         assert!(r("ahora en tokyo", false, verano()).is_some());
+        assert_eq!(hora_de("ahora tokyo", verano()), ("21:00".to_string(), 0));
         assert!(r("3pm tokyo a londres", false, verano()).is_some());
         assert!(r("3pm tokyo", false, verano()).is_some());
+    }
+
+    #[test]
+    fn ahora_con_una_zona_sin_enlace_es_la_hora_en_esa_zona() {
+        for consulta in ["ahora tokyo", "now tokyo", "AHORA Tokyo"] {
+            let resuelta = resolver(consulta, false, verano(), Tz::UTC)
+                .unwrap_or_else(|| panic!("«{consulta}» debería contestar"));
+            assert_eq!(resuelta.hora, "21:00", "{consulta}");
+            assert_eq!(resuelta.dia, 0, "{consulta}");
+            assert_eq!(resuelta.destino, Destino::Zona("Tokio".to_string()));
+        }
+        // Y con `=` da lo mismo.
+        assert_eq!(r("ahora tokyo", true, verano()).unwrap().hora, "21:00");
+    }
+
+    #[test]
+    fn una_hora_de_reloj_con_una_zona_sin_enlace_sigue_siendo_de_esa_zona() {
+        // «3pm tokyo» es esa hora de Tokio mostrada acá, no la hora en Tokio.
+        let resuelta = resolver("3pm tokyo", false, verano(), Tz::America__New_York).unwrap();
+        assert_eq!(resuelta.hora, "02:00");
+        assert_eq!(resuelta.destino, Destino::Local);
+    }
+
+    #[test]
+    fn ahora_con_origen_explicito_cuenta_el_dia_desde_ese_origen() {
+        // 20:00 UTC: Tokio ya es el 16 (05:00) y Londres sigue el 15 (21:00).
+        let ahora = utc(2026, 7, 15, 20, 0);
+        let resuelta = resolver("now tokyo to london", false, ahora, Tz::UTC).unwrap();
+        assert_eq!(resuelta.hora, "21:00");
+        assert_eq!(resuelta.dia, -1);
+        assert_eq!(resuelta.destino, Destino::Zona("Londres".to_string()));
+        // Con el origen sin nombrar el día sigue contando desde la zona local.
+        assert_eq!(hora_de("ahora en tokyo", ahora), ("05:00".to_string(), 1));
     }
 
     #[test]

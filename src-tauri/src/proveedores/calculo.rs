@@ -94,6 +94,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn una_sigla_de_zona_no_le_gana_a_la_conversion_de_unidades() {
+        // `chrono-tz` acepta «GB» como zona (Gran Bretaña): «3 GB a GB» es una
+        // conversión de datos idéntica, no las 03:00 de ningún lado.
+        let fila = resolver("=3 GB to GB").expect("es una conversión de datos");
+        assert_eq!(fila.titulo, "3 gb");
+        assert_eq!(fila.id, "3");
+        assert_ne!(fila.subtitulo.as_deref(), Some("lanzador.horaEn"));
+    }
+
+    #[test]
+    fn una_zona_nombrada_sin_unidad_sigue_llegando_a_la_hora() {
+        let fila = resolver("=3pm tokyo a londres").expect("es una consulta de hora");
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.horaEn"));
+        assert_eq!(fila.subtitulo_dato.as_deref(), Some("Londres"));
+        assert_eq!(fila.titulo.len(), 5);
+        assert_eq!(resolver("=2+2").unwrap().titulo, "4");
+    }
+
+    #[test]
     fn una_cuenta_da_su_resultado() {
         let fila = resolver("2+2").expect("2+2 es una cuenta");
         assert_eq!(fila.titulo, "4");
