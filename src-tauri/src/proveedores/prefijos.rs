@@ -25,11 +25,12 @@
 
 use super::Acotado;
 
-/// Los siete prefijos del lanzador.
+/// Los ocho prefijos del lanzador.
 ///
-/// Cuatro toman la consulta entera (`shell`, `web`, `emoji`, `procesos`) y tres
-/// acotan con una letra y un espacio (`apps`, `archivos`, `ventanas`). Es
-/// `Copy`: siete `char` no pesan, y el estado del lanzador lo lleva por valor.
+/// Cinco toman la consulta entera (`shell`, `web`, `emoji`, `procesos`,
+/// `fragmentos`) y tres acotan con una letra y un espacio (`apps`, `archivos`,
+/// `ventanas`). Es `Copy`: ocho `char` no pesan, y el estado del lanzador lo
+/// lleva por valor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Prefijos {
     /// Toma la consulta entera y la manda a la shell. De fábrica, `>`.
@@ -50,6 +51,11 @@ pub struct Prefijos {
     /// libre entre los que ya se usan (`>`, `?`, `:`, `=`). Como la shell, cierra
     /// algo al elegirlo, así que va detrás de un prefijo explícito.
     pub procesos: char,
+    /// Toma la consulta entera y busca entre los fragmentos de texto del usuario
+    /// para copiar el que elija, ya expandido. De fábrica, `;`: un símbolo —no
+    /// una letra, por lo mismo que `procesos`— y libre entre los que ya se usan.
+    /// Al elegir no abre nada: copia al portapapeles, como el emoji.
+    pub fragmentos: char,
 }
 
 impl Default for Prefijos {
@@ -70,6 +76,7 @@ impl Prefijos {
             archivos: 'f',
             ventanas: 'w',
             procesos: '!',
+            fragmentos: ';',
         }
     }
 
@@ -87,18 +94,24 @@ impl Prefijos {
     }
 
     /// Los que toman la consulta entera. Los tres primeros los prueba
-    /// `por_prefijo` en este orden; el de procesos lo atiende `comandos::buscar`
-    /// aparte, pero está acá para que la ayuda lo nombre y la regla de choque lo
-    /// cuente.
-    pub fn de_un_caracter(&self) -> [char; 4] {
-        [self.shell, self.web, self.emoji, self.procesos]
+    /// `por_prefijo` en este orden; los de procesos y fragmentos los atiende
+    /// `comandos::buscar` aparte —leen el estado—, pero están acá para que la
+    /// ayuda los nombre y la regla de choque los cuente.
+    pub fn de_un_caracter(&self) -> [char; 5] {
+        [
+            self.shell,
+            self.web,
+            self.emoji,
+            self.procesos,
+            self.fragmentos,
+        ]
     }
 
-    /// Los siete con su clave, para la regla de choque y los mensajes de error.
+    /// Los ocho con su clave, para la regla de choque y los mensajes de error.
     ///
     /// Las claves son las de `vasak.conf` (en inglés): así el mensaje nombra la
     /// clave que hay que corregir y no un sinónimo interno.
-    fn con_clave(&self) -> [(&'static str, char); 7] {
+    fn con_clave(&self) -> [(&'static str, char); 8] {
         [
             ("shell", self.shell),
             ("web", self.web),
@@ -107,6 +120,7 @@ impl Prefijos {
             ("files", self.archivos),
             ("windows", self.ventanas),
             ("kill", self.procesos),
+            ("snippets", self.fragmentos),
         ]
     }
 
@@ -174,7 +188,7 @@ impl Prefijos {
             });
         };
 
-        let campos: [(&'static str, &mut char); 7] = [
+        let campos: [(&'static str, &mut char); 8] = [
             ("shell", &mut prefijos.shell),
             ("web", &mut prefijos.web),
             ("emoji", &mut prefijos.emoji),
@@ -182,6 +196,7 @@ impl Prefijos {
             ("files", &mut prefijos.archivos),
             ("windows", &mut prefijos.ventanas),
             ("kill", &mut prefijos.procesos),
+            ("snippets", &mut prefijos.fragmentos),
         ];
 
         for (clave, destino) in campos {
@@ -361,6 +376,7 @@ mod tests {
             archivos: 'y',
             ventanas: 'z',
             procesos: '#',
+            fragmentos: '@',
         }
     }
 
@@ -379,9 +395,9 @@ mod tests {
     #[test]
     fn los_de_fabrica_son_los_de_siempre() {
         let p = Prefijos::por_defecto();
-        // `!` entró con el proveedor de procesos; los otros tres son los de
-        // siempre.
-        assert_eq!(p.de_un_caracter(), ['>', '?', ':', '!']);
+        // `!` entró con el proveedor de procesos y `;` con el de fragmentos;
+        // los otros tres son los de siempre.
+        assert_eq!(p.de_un_caracter(), ['>', '?', ':', '!', ';']);
         assert_eq!(
             p.acotan().map(|(letra, _)| letra),
             ['a', 'f', 'w'],
@@ -558,10 +574,65 @@ mod tests {
     }
 
     #[test]
-    fn un_override_completo_cambia_los_siete() {
+    fn el_prefijo_de_fragmentos_es_el_punto_y_coma_de_fabrica() {
+        assert_eq!(Prefijos::por_defecto().fragmentos, ';');
+    }
+
+    #[test]
+    fn la_clave_snippets_cambia_solo_el_prefijo_de_fragmentos() {
+        let conf = json!({ "launcher": { "prefixes": { "snippets": "k" } } });
+        let esperado = Prefijos {
+            fragmentos: 'k',
+            ..Prefijos::por_defecto()
+        };
+        assert_eq!(Prefijos::desde_vasak_conf(&conf), Ok(esperado));
+    }
+
+    #[test]
+    fn el_prefijo_de_fragmentos_choca_con_uno_de_consulta_entera() {
+        let conf = json!({ "launcher": { "prefixes": { "snippets": ">" } } });
+        match Prefijos::desde_vasak_conf(&conf) {
+            Err(Choque::Colision { uno, otro, .. }) => {
+                let claves = [uno, otro];
+                assert!(claves.contains(&"snippets"), "{claves:?}");
+                assert!(claves.contains(&"shell"), "{claves:?}");
+            }
+            otro => panic!("tenía que chocar snippets con shell, y dio {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn el_prefijo_de_fragmentos_choca_con_una_letra_que_acota() {
+        let p = Prefijos {
+            fragmentos: 'W',
+            ..Prefijos::por_defecto()
+        };
+        match p.validar() {
+            Err(Choque::Colision { uno, otro, .. }) => {
+                let claves = [uno, otro];
+                assert!(claves.contains(&"snippets"), "{claves:?}");
+                assert!(claves.contains(&"windows"), "{claves:?}");
+            }
+            otro => panic!("tenía que chocar snippets con windows, y dio {otro:?}"),
+        }
+    }
+
+    #[test]
+    fn el_punto_y_coma_de_fabrica_choca_con_otro_que_lo_pida() {
+        // Ponerle `;` a la shell choca con el `snippets` de fábrica: la config
+        // se descarta entera en vez de dejar dos proveedores con el mismo prefijo.
+        let conf = json!({ "launcher": { "prefixes": { "shell": ";" } } });
+        assert!(matches!(
+            Prefijos::desde_vasak_conf(&conf),
+            Err(Choque::Colision { .. })
+        ));
+    }
+
+    #[test]
+    fn un_override_completo_cambia_los_ocho() {
         let conf = json!({ "launcher": { "prefixes": {
             "shell": "/", "web": "!", "emoji": ";",
-            "apps": "x", "files": "y", "windows": "z", "kill": "#"
+            "apps": "x", "files": "y", "windows": "z", "kill": "#", "snippets": "@"
         } } });
         assert_eq!(Prefijos::desde_vasak_conf(&conf), Ok(otro_juego()));
     }

@@ -7,7 +7,7 @@ ventana:
   cerrar: Close
 lanzador:
   escribi: Type to search
-  prefijos: "f files · w windows · a apps · > command · ? web · : emoji · ! processes"
+  prefijos: "f files · w windows · a apps · > command · ? web · : emoji · ! processes · ; snippets"
   copiar: Enter copies the result
   cotizacionDel: "Rate from {0}"
   horaEn: "Time in {0}"

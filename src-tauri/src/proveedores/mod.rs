@@ -45,6 +45,7 @@ pub mod calculo;
 pub mod configuracion;
 pub mod emoji;
 pub mod expresion;
+pub mod fragmentos;
 pub mod horarios;
 pub mod moneda;
 pub mod prefijos;

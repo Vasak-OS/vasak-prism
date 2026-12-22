@@ -69,6 +69,11 @@ pub struct Estado {
     /// Si la configuración falta o choca, son los de fábrica (ver
     /// `proveedores::prefijos`).
     pub prefijos: crate::proveedores::prefijos::Prefijos,
+    /// Los fragmentos de texto del usuario, leídos de `vasak.conf` una vez al
+    /// arrancar. Como los prefijos: un cambio desde Ajustes vale en la sesión
+    /// siguiente. Si la configuración falta o está mal, la lista queda vacía
+    /// (ver `proveedores::fragmentos`).
+    pub fragmentos: crate::proveedores::fragmentos::Fragmentos,
     /// Los archivos abiertos hace poco. La caché los relee sola cuando el
     /// archivo del escritorio cambia; el candado es porque Tauri atiende cada
     /// comando en su propio hilo.
@@ -107,6 +112,18 @@ pub fn buscar(
     if let Some(resto) = crate::proveedores::procesos::desprefijar(&estado.prefijos, &consulta) {
         let mut cache = estado.procesos.lock().unwrap_or_else(|e| e.into_inner());
         return crate::proveedores::procesos::responder(resto, &mut cache, limite);
+    }
+
+    // Los fragmentos también se atienden acá y no en `por_prefijo`: su proveedor
+    // necesita la lista de fragmentos del estado y el reloj. Como los demás
+    // prefijos, manda y no mezcla nada abajo.
+    if let Some(resto) = crate::proveedores::fragmentos::desprefijar(&estado.prefijos, &consulta) {
+        return crate::proveedores::fragmentos::responder(
+            resto,
+            &estado.fragmentos,
+            chrono::Local::now(),
+            limite,
+        );
     }
 
     // Un prefijo manda: es una elección explícita de quien escribe, y mezclar
