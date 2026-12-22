@@ -442,11 +442,24 @@ pub fn resolver(
 
 /// La consulta de hora como una fila de la lista.
 ///
-/// Toma el reloj y la zona local de quien llama —el sistema— y delega todo lo que
-/// se puede equivocar en `resolver`, que los recibe por argumento.
+/// Toma el reloj y la zona local del sistema y delega todo lo que se puede
+/// equivocar en `fila_con`, que los recibe por argumento.
 pub fn fila(consulta: &str, forzada: bool) -> Option<Resultado> {
-    let local = zona_del_sistema()?;
-    let resuelta = resolver(consulta, forzada, Utc::now(), local)?;
+    fila_con(consulta, forzada, Utc::now(), zona_del_sistema())
+}
+
+/// Como `fila`, con el reloj y la zona local por argumento.
+///
+/// La zona local es `Option` para poder probar el caso en que el sistema no
+/// tiene zona puesta: entonces es `None`, la consulta no contesta y sigue su
+/// camino, en vez de mostrar la hora de UTC rotulada como «hora local».
+fn fila_con(
+    consulta: &str,
+    forzada: bool,
+    ahora: DateTime<Utc>,
+    zona_local: Option<Tz>,
+) -> Option<Resultado> {
+    let resuelta = resolver(consulta, forzada, ahora, zona_local?)?;
     Some(en_fila(resuelta))
 }
 
