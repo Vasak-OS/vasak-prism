@@ -7,7 +7,7 @@
  * sea la de lo que se escribió.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import { ListRow, SearchField } from '@vasakgroup/vue-libvasak';
@@ -41,6 +41,7 @@ function fromProvider(
 	origen:
 		| 'calculo'
 		| 'emoji'
+		| 'snippet'
 		| 'web'
 		| 'comando'
 		| 'reciente'
@@ -754,5 +755,37 @@ describe('las piezas salen de la librería', () => {
 		expect(panel.classes()).toContain('window-border');
 		expect(panel.classes()).not.toContain('border-ui-line');
 		expect(panel.classes()).not.toContain('border');
+	});
+});
+
+describe('cuando falla elegir algo que se copia', () => {
+	test('el diario no recibe el texto del fragmento', async () => {
+		// En un fragmento el `id` es el texto ya expandido, y puede ser privado:
+		// lo que falló va al diario por su origen, nunca por su contenido.
+		const secreto = 'clave-privada-9f3a1c';
+		contestar('buscar', async () => [fromProvider('snippet', secreto)]);
+		contestar('copiar', async () => {
+			throw new Error('wl-copy no está');
+		});
+		const diario = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			view = mount(Launcher);
+			await type('fr');
+			await sleep(AFTER_DELAY);
+			await settle();
+
+			await press('Enter');
+			await settle();
+
+			expect(loQueSePidio.some((call) => call.comando === 'copiar')).toBe(true);
+			expect(diario).toHaveBeenCalled();
+			const registrado = JSON.stringify(
+				diario.mock.calls.map((args) => args.map((a) => (a instanceof Error ? a.message : a)))
+			);
+			expect(registrado).not.toContain(secreto);
+			expect(registrado).toContain('snippet');
+		} finally {
+			diario.mockRestore();
+		}
 	});
 });

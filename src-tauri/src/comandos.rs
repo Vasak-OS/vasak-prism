@@ -69,6 +69,11 @@ pub struct Estado {
     /// Si la configuración falta o choca, son los de fábrica (ver
     /// `proveedores::prefijos`).
     pub prefijos: crate::proveedores::prefijos::Prefijos,
+    /// Los fragmentos de texto del usuario, leídos de `vasak.conf` una vez al
+    /// arrancar. Como los prefijos: un cambio desde Ajustes vale en la sesión
+    /// siguiente. Si la configuración falta o está mal, la lista queda vacía
+    /// (ver `proveedores::snippets`).
+    pub snippets: crate::proveedores::snippets::Snippets,
     /// Los archivos abiertos hace poco. La caché los relee sola cuando el
     /// archivo del escritorio cambia; el candado es porque Tauri atiende cada
     /// comando en su propio hilo.
@@ -107,6 +112,32 @@ pub fn buscar(
     if let Some(resto) = crate::proveedores::procesos::desprefijar(&estado.prefijos, &consulta) {
         let mut cache = estado.procesos.lock().unwrap_or_else(|e| e.into_inner());
         return crate::proveedores::procesos::responder(resto, &mut cache, limite);
+    }
+
+    // Los fragmentos también se atienden acá y no en `por_prefijo`: su proveedor
+    // necesita la lista de fragmentos del estado, el reloj y el portapapeles.
+    // Como los demás prefijos, manda y no mezcla nada abajo.
+    if let Some(resto) = crate::proveedores::snippets::desprefijar(&estado.prefijos, &consulta) {
+        // El portapapeles sólo se lee si algún fragmento lo usa: así no se
+        // spawnea `wl-paste` en cada tecla de quien no tiene ningún
+        // `{portapapeles}`.
+        let portapapeles = if estado
+            .snippets
+            .lista()
+            .iter()
+            .any(|s| crate::proveedores::snippets::usa_portapapeles(&s.plantilla))
+        {
+            leer_portapapeles()
+        } else {
+            String::new()
+        };
+        return crate::proveedores::snippets::responder(
+            resto,
+            &estado.snippets,
+            chrono::Local::now(),
+            &portapapeles,
+            limite,
+        );
     }
 
     // Un prefijo manda: es una elección explícita de quien escribe, y mezclar
@@ -335,6 +366,25 @@ pub fn ejecutar(estado: State<'_, Estado>, comando_escrito: String) -> Result<()
     comando::lanzar(&argumentos)
 }
 
+/// Arma el `wl-copy` con el que `copiar` manda el texto al portapapeles.
+///
+/// Separado de `copiar` para poder comprobar sus argumentos sin spawnear el
+/// proceso: `copiar` sólo le agrega `.spawn()`. `--type text/plain` hace que el
+/// contenido viaje como texto plano y no se lo infiera: un fragmento como
+/// `<b>hola</b>` que `wl-copy` ofreciera como `text/html` se pegaría con formato
+/// donde se espera literal.
+fn comando_copiar() -> std::process::Command {
+    use std::process::{Command, Stdio};
+
+    let mut comando = Command::new("wl-copy");
+    comando
+        .args(["--type", "text/plain"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    comando
+}
+
 /// Copia un texto al portapapeles.
 ///
 /// Por `wl-copy` y no por una API de Wayland propia: en esta sesión el
@@ -344,12 +394,8 @@ pub fn ejecutar(estado: State<'_, Estado>, comando_escrito: String) -> Result<()
 #[tauri::command]
 pub fn copiar(texto: String) -> Result<(), String> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
 
-    let mut hijo = Command::new("wl-copy")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    let mut hijo = comando_copiar()
         .spawn()
         .map_err(|error| format!("no se pudo copiar: {error}"))?;
 
@@ -374,6 +420,84 @@ pub fn copiar(texto: String) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Arma el `wl-paste` con el que se lee el portapapeles para `{portapapeles}`.
+///
+/// Separado para poder comprobar sus argumentos sin leer el portapapeles real.
+/// `--no-newline` evita el salto de línea que `wl-paste` agrega al final.
+/// `--type text` lo restringe a texto: un portapapeles que sólo ofrece una imagen
+/// no se cuela como bytes crudos convertidos a UTF-8 con pérdida.
+fn comando_pegar() -> std::process::Command {
+    use std::process::{Command, Stdio};
+
+    let mut comando = Command::new("wl-paste");
+    comando
+        .args(["--no-newline", "--type", "text"])
+        .stderr(Stdio::null());
+    comando
+}
+
+/// Cuántos bytes del portapapeles se leen como mucho. Un fragmento razonable no
+/// necesita más, y el tope evita que una transferencia enorme coma memoria antes
+/// de que el límite de resultados aplique.
+const TOPE_PORTAPAPELES: u64 = 1 << 20; // 1 MiB
+
+/// Cuánto se espera a `wl-paste` antes de desistir. Si el dueño del portapapeles
+/// deja la transferencia abierta, la búsqueda del lanzador no se puede colgar por
+/// eso: al vencerse se mata al proceso y `{portapapeles}` expande a vacío.
+const ESPERA_PORTAPAPELES: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Lee el portapapeles como texto, o una cadena vacía si está vacío, no ofrece
+/// texto, falla, o no contesta a tiempo.
+///
+/// `wl-paste` sale con error cuando el portapapeles está vacío o no ofrece texto;
+/// en ese caso `{portapapeles}` expande a nada, que es lo razonable. La lectura va
+/// con tope de bytes y con deadline —y se mata al proceso si se vence— para que ni
+/// una transferencia enorme ni una que no cierra puedan colgar la búsqueda, que
+/// espera esto antes de filtrar.
+fn leer_portapapeles() -> String {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    let mut hijo = match comando_pegar().stdout(Stdio::piped()).spawn() {
+        Ok(hijo) => hijo,
+        Err(_) => return String::new(),
+    };
+
+    // La salida se lee en otro hilo: así una lectura que se queda esperando no
+    // bloquea el reloj del deadline, y matar al hijo corta ese `read`.
+    let salida = hijo.stdout.take();
+    let lector = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = salida {
+            let _ = s.take(TOPE_PORTAPAPELES).read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let inicio = Instant::now();
+    loop {
+        match hijo.try_wait() {
+            Ok(Some(estado)) => {
+                let buf = lector.join().unwrap_or_default();
+                return if estado.success() {
+                    String::from_utf8_lossy(&buf).into_owned()
+                } else {
+                    String::new()
+                };
+            }
+            Ok(None) if inicio.elapsed() >= ESPERA_PORTAPAPELES => {
+                let _ = hijo.kill();
+                let _ = hijo.wait();
+                let _ = lector.join();
+                return String::new();
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(_) => return String::new(),
+        }
+    }
 }
 
 #[tauri::command]
@@ -424,6 +548,44 @@ pub fn lanzar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copiar_manda_el_contenido_como_texto_plano_a_wl_copy() {
+        let comando = comando_copiar();
+        assert_eq!(comando.get_program().to_string_lossy(), "wl-copy");
+        let args: Vec<String> = comando
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2).any(|w| w == ["--type", "text/plain"]),
+            "faltan `--type text/plain` en {args:?}"
+        );
+    }
+
+    #[test]
+    fn pegar_lee_el_portapapeles_con_wl_paste_sin_salto_de_linea_extra() {
+        let comando = comando_pegar();
+        assert_eq!(comando.get_program().to_string_lossy(), "wl-paste");
+        let args: Vec<String> = comando
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"--no-newline".to_string()), "args: {args:?}");
+    }
+
+    #[test]
+    fn pegar_pide_solo_texto_para_no_colar_una_imagen_como_bytes() {
+        let comando = comando_pegar();
+        let args: Vec<String> = comando
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2).any(|w| w == ["--type", "text"]),
+            "faltan `--type text` en {args:?}"
+        );
+    }
 
     #[test]
     fn matar_proceso_con_un_id_que_no_es_numero_devuelve_la_clave_de_pid_invalido() {

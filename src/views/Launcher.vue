@@ -168,8 +168,10 @@ async function choose(index: number) {
 		}
 		// El resto se esconde igual: dejar la ventana abierta con la consulta
 		// puesta parece que no se apretó nada, y a esta altura ya se mira otra
-		// cosa. Lo que falló va al diario.
-		console.error('No se pudo abrir', result.id, error);
+		// cosa. Lo que falló va al diario, pero por `origen` y no por `id`: en un
+		// emoji, un cálculo o un fragmento el `id` es el texto que se iba a copiar
+		// —y un fragmento puede llevar algo privado—, no un dato de diagnóstico.
+		console.error('No se pudo abrir', result.origen, error);
 	} finally {
 		if (result.origen === 'proceso') killPending = false;
 	}

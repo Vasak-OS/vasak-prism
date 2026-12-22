@@ -16,7 +16,7 @@ ventana:
   cerrar: Cerrar
 lanzador:
   escribi: Escribí para buscar
-  prefijos: "f archivos · w ventanas · a aplicaciones · > comando · ? web · : emoji · ! procesos"
+  prefijos: "f archivos · w ventanas · a aplicaciones · > comando · ? web · : emoji · ! procesos · ; fragmentos"
   copiar: Enter copia el resultado
   cotizacionDel: "Cotización del {0}"
   horaEn: "Hora en {0}"

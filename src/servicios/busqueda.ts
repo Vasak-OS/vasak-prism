@@ -19,6 +19,8 @@ export type Origen =
 	| 'archivo'
 	/** Un proceso del sistema, que se cierra al elegirlo. */
 	| 'proceso'
+	/** Un fragmento de texto ya expandido, que se copia al elegirlo. */
+	| 'snippet'
 	/** No hace nada: completa el campo. Un bang a medias, por ejemplo. */
 	| 'completar';
 
@@ -53,6 +55,7 @@ export function elegir(resultado: Resultado): Promise<void> {
 	switch (resultado.origen) {
 		case 'calculo':
 		case 'emoji':
+		case 'snippet':
 			return invoke<void>('copiar', { texto: resultado.id });
 		case 'web':
 		case 'reciente':
