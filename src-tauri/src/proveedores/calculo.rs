@@ -6,7 +6,7 @@
 
 use crate::catalogo::aplicacion::{Origen, Resultado};
 
-use super::{expresion, unidades};
+use super::{expresion, horarios, unidades};
 
 /// Una cuenta es una respuesta exacta a lo que se escribió, así que va primera.
 /// Cien es el techo de los puntajes de texto; esto queda por encima.
@@ -42,31 +42,41 @@ pub fn resolver(consulta: &str) -> Option<Resultado> {
         return None;
     }
 
-    // Primero la conversión: «2 m a cm» también parsea como una resta si se la
-    // mira sin las unidades, y la conversión es lo que se quiso decir.
-    let (titulo, subtitulo) = if let Some(conversion) = unidades::convertir(consulta) {
-        (
-            format!(
-                "{} {}",
-                expresion::formatear(conversion.valor),
-                conversion.unidad
-            ),
-            expresion::formatear(conversion.valor),
-        )
-    } else {
-        let valor = if forzada {
-            expresion::evaluar_explicito(consulta)?
-        } else {
-            expresion::evaluar(consulta)?
-        };
-        let texto = expresion::formatear(valor);
-        (texto.clone(), texto)
-    };
+    // Primero la conversión de unidades: «2 m a cm» también parsea como una
+    // resta si se la mira sin las unidades, y la conversión es lo que se quiso
+    // decir. Va **antes** que las zonas horarias porque `chrono-tz` acepta
+    // siglas como «GB» de zona: sin este orden, «3 GB a GB» se leería como una
+    // hora («GB» es Gran Bretaña) en vez de una conversión de datos.
+    if let Some(conversion) = unidades::convertir(consulta) {
+        let numero = expresion::formatear(conversion.valor);
+        return Some(copiable(format!("{numero} {}", conversion.unidad), numero));
+    }
 
-    Some(Resultado {
-        // Lo que se copia al elegirlo. El número solo, sin la unidad: es lo que
-        // se pega en un campo o en un archivo.
-        id: subtitulo,
+    // Después, las zonas horarias: «3pm tokyo a londres», «ahora en tokyo». Su
+    // forma lleva el nombre de una zona, así que no se confunde con una cuenta,
+    // y arma su propia fila.
+    if let Some(fila) = horarios::fila(consulta, forzada) {
+        return Some(fila);
+    }
+
+    // Y si no era ni una cosa ni la otra, una cuenta.
+    let valor = if forzada {
+        expresion::evaluar_explicito(consulta)?
+    } else {
+        expresion::evaluar(consulta)?
+    };
+    let texto = expresion::formatear(valor);
+    Some(copiable(texto.clone(), texto))
+}
+
+/// Una fila que al elegirla copia `id`, con `titulo` arriba. La comparten la
+/// cuenta y la conversión de unidades: las dos son la respuesta exacta a lo que
+/// se escribió, y Enter las copia al portapapeles.
+fn copiable(titulo: String, id: String) -> Resultado {
+    Resultado {
+        // Lo que se copia al elegirlo: el número solo, sin la unidad, que es lo
+        // que se pega en un campo o en un archivo.
+        id,
         accion: None,
         titulo,
         // La clave del catálogo de idioma; la traduce la interfaz, que es la
@@ -76,12 +86,31 @@ pub fn resolver(consulta: &str) -> Option<Resultado> {
         icono: Some(ICONO.to_string()),
         puntaje: PUNTAJE,
         origen: Origen::Calculo,
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn una_sigla_de_zona_no_le_gana_a_la_conversion_de_unidades() {
+        // `chrono-tz` acepta «GB» como zona (Gran Bretaña): «3 GB a GB» es una
+        // conversión de datos idéntica, no las 03:00 de ningún lado.
+        let fila = resolver("=3 GB to GB").expect("es una conversión de datos");
+        assert_eq!(fila.titulo, "3 gb");
+        assert_eq!(fila.id, "3");
+        assert_ne!(fila.subtitulo.as_deref(), Some("lanzador.horaEn"));
+    }
+
+    #[test]
+    fn una_zona_nombrada_sin_unidad_sigue_llegando_a_la_hora() {
+        let fila = resolver("=3pm tokyo a londres").expect("es una consulta de hora");
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.horaEn"));
+        assert_eq!(fila.subtitulo_dato.as_deref(), Some("Londres"));
+        assert_eq!(fila.titulo.len(), 5);
+        assert_eq!(resolver("=2+2").unwrap().titulo, "4");
+    }
 
     #[test]
     fn una_cuenta_da_su_resultado() {

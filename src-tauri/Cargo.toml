@@ -1,6 +1,6 @@
 [package]
 name = "vasak-prism"
-version = "0.17.0"
+version = "0.18.0"
 description = "El lanzador de VasakOS: una consulta, todos los resultados"
 authors = ["Vasak Group", "Joaquin (Pato) Decima"]
 edition = "2021"
@@ -78,6 +78,18 @@ tantivy = "0.22"
 # es de donde se mudó el escaneo.
 walkdir = "2.5"
 tauri-plugin-vsk-journal = "2"
+
+# Zonas horarias en el modo `=`: «=3pm tokyo a londres», «=ahora en tokyo». La
+# tabla de reglas de cambio de hora (incluido el horario de verano) va embebida
+# en `chrono-tz`, así que esto no toca la red ni el disco — una conversión de
+# zona se resuelve en memoria, igual que una cuenta. `chrono` sólo con `clock`
+# (el reloj del sistema) y `std`: no hace falta su parseo de formatos ni serde.
+# `iana-time-zone` da el nombre IANA de la zona del sistema, que es la que se usa
+# cuando la consulta no nombra una —la zona local sale del sistema, no de una
+# configuración propia.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
+iana-time-zone = "0.1"
 
 [features]
 # Para poder abrir la ventana compilada sin el servidor de desarrollo detrás.
