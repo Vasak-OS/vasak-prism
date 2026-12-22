@@ -42,38 +42,41 @@ pub fn resolver(consulta: &str) -> Option<Resultado> {
         return None;
     }
 
-    // Antes que la cuenta, las zonas horarias: «3pm tokyo a londres», «ahora en
-    // tokyo». Su forma lleva el nombre de una zona, así que no se confunde con
-    // una cuenta ni con una conversión de unidades, y arma su propia fila.
+    // Primero la conversión de unidades: «2 m a cm» también parsea como una
+    // resta si se la mira sin las unidades, y la conversión es lo que se quiso
+    // decir. Va **antes** que las zonas horarias porque `chrono-tz` acepta
+    // siglas como «GB» de zona: sin este orden, «3 GB a GB» se leería como una
+    // hora («GB» es Gran Bretaña) en vez de una conversión de datos.
+    if let Some(conversion) = unidades::convertir(consulta) {
+        let numero = expresion::formatear(conversion.valor);
+        return Some(copiable(format!("{numero} {}", conversion.unidad), numero));
+    }
+
+    // Después, las zonas horarias: «3pm tokyo a londres», «ahora en tokyo». Su
+    // forma lleva el nombre de una zona, así que no se confunde con una cuenta,
+    // y arma su propia fila.
     if let Some(fila) = horarios::fila(consulta, forzada) {
         return Some(fila);
     }
 
-    // Primero la conversión: «2 m a cm» también parsea como una resta si se la
-    // mira sin las unidades, y la conversión es lo que se quiso decir.
-    let (titulo, subtitulo) = if let Some(conversion) = unidades::convertir(consulta) {
-        (
-            format!(
-                "{} {}",
-                expresion::formatear(conversion.valor),
-                conversion.unidad
-            ),
-            expresion::formatear(conversion.valor),
-        )
+    // Y si no era ni una cosa ni la otra, una cuenta.
+    let valor = if forzada {
+        expresion::evaluar_explicito(consulta)?
     } else {
-        let valor = if forzada {
-            expresion::evaluar_explicito(consulta)?
-        } else {
-            expresion::evaluar(consulta)?
-        };
-        let texto = expresion::formatear(valor);
-        (texto.clone(), texto)
+        expresion::evaluar(consulta)?
     };
+    let texto = expresion::formatear(valor);
+    Some(copiable(texto.clone(), texto))
+}
 
-    Some(Resultado {
-        // Lo que se copia al elegirlo. El número solo, sin la unidad: es lo que
-        // se pega en un campo o en un archivo.
-        id: subtitulo,
+/// Una fila que al elegirla copia `id`, con `titulo` arriba. La comparten la
+/// cuenta y la conversión de unidades: las dos son la respuesta exacta a lo que
+/// se escribió, y Enter las copia al portapapeles.
+fn copiable(titulo: String, id: String) -> Resultado {
+    Resultado {
+        // Lo que se copia al elegirlo: el número solo, sin la unidad, que es lo
+        // que se pega en un campo o en un archivo.
+        id,
         accion: None,
         titulo,
         // La clave del catálogo de idioma; la traduce la interfaz, que es la
@@ -83,7 +86,7 @@ pub fn resolver(consulta: &str) -> Option<Resultado> {
         icono: Some(ICONO.to_string()),
         puntaje: PUNTAJE,
         origen: Origen::Calculo,
-    })
+    }
 }
 
 #[cfg(test)]

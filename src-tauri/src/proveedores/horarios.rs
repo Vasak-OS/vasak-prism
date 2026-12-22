@@ -404,15 +404,24 @@ pub fn resolver(
                 return None;
             }
         } else {
-            let (tz_origen, _) = zona(&resto.join(" "))?;
-            (hora, tz_origen, zona_local, Destino::Local)
+            let (tz_nombrado, nombre) = zona(&resto.join(" "))?;
+            // «ahora tokyo»: el instante no depende del origen, así que la zona
+            // nombrada es el **destino** —qué hora es ahí ahora—. «3pm tokyo» es
+            // distinto: esa hora es de Tokio y se muestra en la zona local.
+            match hora {
+                Hora::Ahora => (hora, zona_local, tz_nombrado, Destino::Zona(nombre)),
+                Hora::Reloj(_) => (hora, tz_nombrado, zona_local, Destino::Local),
+            }
         }
     };
 
     let (momento_destino, dia) = match hora {
         Hora::Ahora => {
             let destino = ahora.with_timezone(&tz_destino);
-            let dia = (destino.date_naive() - hoy_en(ahora, zona_local)).num_days();
+            // El día de diferencia es respecto del origen, igual que para una
+            // hora de reloj. Con el origen sin nombrar —el caso de siempre— el
+            // origen es la zona local, así que esto no cambia «ahora en tokyo».
+            let dia = (destino.date_naive() - hoy_en(ahora, origen)).num_days();
             (destino, dia)
         }
         Hora::Reloj(reloj) => {
@@ -436,21 +445,24 @@ pub fn resolver(
 /// Toma el reloj y la zona local de quien llama —el sistema— y delega todo lo que
 /// se puede equivocar en `resolver`, que los recibe por argumento.
 pub fn fila(consulta: &str, forzada: bool) -> Option<Resultado> {
-    let local = zona_del_sistema();
+    let local = zona_del_sistema()?;
     let resuelta = resolver(consulta, forzada, Utc::now(), local)?;
     Some(en_fila(resuelta))
 }
 
-/// La zona IANA del sistema, o UTC si no se puede averiguar.
+/// La zona IANA del sistema, o nada si no se puede averiguar.
 ///
-/// `iana-time-zone` lee `TZ` o el enlace de `/etc/localtime`, lo mismo que mira
-/// el reloj del escritorio. Si falla —una instalación rara sin zona puesta— UTC
-/// es el menor mal: una hora conocida y sin horario de verano.
-fn zona_del_sistema() -> Tz {
+/// `iana-time-zone` lee la zona del sistema —el enlace de `/etc/localtime` y
+/// sus respaldos—, la misma que mira el reloj del escritorio. Si no se puede
+/// determinar se devuelve `None` y la consulta no contesta: mostrar la hora de
+/// UTC bajo el rótulo «hora local» sería una respuesta equivocada disfrazada de
+/// buena, justo lo que el resto del proveedor evita. Una consulta que nombra las
+/// dos zonas tampoco necesita la local, pero sin ella se deja pasar igual: el
+/// caso es una instalación sin zona puesta, raro y mejor callado que a medias.
+fn zona_del_sistema() -> Option<Tz> {
     iana_time_zone::get_timezone()
         .ok()
         .and_then(|nombre| nombre.parse::<Tz>().ok())
-        .unwrap_or(Tz::UTC)
 }
 
 /// Arma la fila a partir de lo resuelto. Aparte para poder probarla sin reloj.
