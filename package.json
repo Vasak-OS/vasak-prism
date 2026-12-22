@@ -1,7 +1,7 @@
 {
   "name": "vasak-prism",
   "private": true,
-  "version": "0.16.7",
+  "version": "0.17.0",
   "type": "module",
   "scripts": {
     "dev": "bunx --bun vite",
@@ -22,23 +22,23 @@
     "@vasakgroup/plugin-vsk-contextual-menu": "^2.0.4",
     "@vasakgroup/plugin-vsk-journal": "^2.0.2",
     "@vasakgroup/tauri-plugin-i18n": "^2.3.2",
-    "@vasakgroup/vue-libvasak": "^2.24.0",
-    "pinia": "^4.1.0",
-    "vue": "^3.5.47"
+    "@vasakgroup/vue-libvasak": "^2.24.1",
+    "pinia": "^4.1.1",
+    "vue": "^3.5.48"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
+    "@biomejs/biome": "^2.6.11",
     "@happy-dom/global-registrator": "^20.14.6",
     "@tauri-apps/cli": "~2.12.6",
-    "@types/bun": "^1.4.5",
-    "@types/node": "^26.6.11",
-    "@vitejs/plugin-vue": "^6.1.1",
+    "@types/bun": "^1.5.0",
+    "@types/node": "^26.6.12",
+    "@vitejs/plugin-vue": "^6.1.2",
     "@vue/test-utils": "^2.6.0",
     "happy-dom": "^20.14.6",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "vite": "^7.3.8",
-    "vue-tsc": "^3.4.1"
+    "vue-tsc": "^3.4.4"
   },
   "vasak": {
     "bibliotecasAtrasadas": {

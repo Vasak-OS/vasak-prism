@@ -46,6 +46,7 @@ pub mod configuracion;
 pub mod emoji;
 pub mod expresion;
 pub mod moneda;
+pub mod prefijos;
 pub mod recientes;
 pub mod shell;
 pub mod unidades;
@@ -53,6 +54,7 @@ pub mod ventanas;
 pub mod web;
 
 use crate::catalogo::aplicacion::Resultado;
+use prefijos::Prefijos;
 
 /// El piso de los resultados con prefijo.
 ///
@@ -65,9 +67,6 @@ pub fn puntaje_de_prefijo(base: f64) -> f64 {
     PISO + base
 }
 
-/// Los prefijos que se quedan con la consulta entera.
-pub const PREFIJOS: &[char] = &['>', '?', ':'];
-
 /// A cuál de los tres sin prefijo acota una letra.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Acotado {
@@ -75,17 +74,6 @@ pub enum Acotado {
     Archivos,
     Ventanas,
 }
-
-/// Las letras que acotan, con lo que acotan.
-///
-/// En una tabla y no en el `match` para que la ayuda de la interfaz y la prueba
-/// que las recorre no tengan que repetirlas: una letra que se agregue acá
-/// aparece sola en las dos.
-pub const ACOTAN: &[(char, Acotado)] = &[
-    ('a', Acotado::Aplicaciones),
-    ('f', Acotado::Archivos),
-    ('w', Acotado::Ventanas),
-];
 
 /// Cómo hay que repartir lo escrito.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,8 +89,12 @@ pub enum Reparto<'a> {
 /// La letra sola no alcanza: hace falta el espacio. Sin esa regla, escribir
 /// «firefox» empezaría acotando a archivos en la primera tecla y la lista
 /// saltaría de un proveedor a otro mientras se escribe.
-pub fn repartir(consulta: &str) -> Reparto<'_> {
+///
+/// Las letras que acotan salen de `prefijos`, no de una tabla fija: quien usa
+/// el sistema las puede cambiar (#85).
+pub fn repartir<'a>(prefijos: &Prefijos, consulta: &'a str) -> Reparto<'a> {
     let consulta = consulta.trim_start();
+    let acotan = prefijos.acotan();
     let mut caracteres = consulta.chars();
 
     let Some(letra) = caracteres.next() else {
@@ -110,7 +102,10 @@ pub fn repartir(consulta: &str) -> Reparto<'_> {
     };
     let minuscula = letra.to_ascii_lowercase();
 
-    let Some((_, adonde)) = ACOTAN.iter().find(|(cual, _)| *cual == minuscula) else {
+    let Some((_, adonde)) = acotan
+        .iter()
+        .find(|(cual, _)| cual.to_ascii_lowercase() == minuscula)
+    else {
         return Reparto::Todos(consulta);
     };
 
@@ -136,23 +131,37 @@ pub fn repartir(consulta: &str) -> Reparto<'_> {
 /// Contesta si lo escrito arranca con un prefijo.
 ///
 /// `None` significa «esto no es mío»: la consulta sigue su camino normal.
-pub fn por_prefijo(consulta: &str, limite: usize) -> Option<Vec<Resultado>> {
+///
+/// Los prefijos salen de `prefijos` (#85). Se comparan sin distinguir
+/// mayúsculas ASCII, igual que las letras que acotan: si alguien pone `shell =
+/// g`, tanto `g algo` como `G algo` van a la shell.
+pub fn por_prefijo(prefijos: &Prefijos, consulta: &str, limite: usize) -> Option<Vec<Resultado>> {
     let consulta = consulta.trim_start();
     let mut caracteres = consulta.chars();
-    let prefijo = caracteres.next()?;
+    let prefijo = caracteres.next()?.to_ascii_lowercase();
     let resto = caracteres.as_str();
 
-    match prefijo {
-        '>' => Some(shell::buscar(resto)),
-        '?' => Some(web::buscar(resto)),
-        ':' => Some(emoji::buscar(resto, limite)),
-        _ => None,
+    if prefijo == prefijos.shell.to_ascii_lowercase() {
+        Some(shell::buscar(resto))
+    } else if prefijo == prefijos.web.to_ascii_lowercase() {
+        Some(web::buscar(resto))
+    } else if prefijo == prefijos.emoji.to_ascii_lowercase() {
+        Some(emoji::buscar(resto, limite))
+    } else {
+        None
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `repartir` con los prefijos de fábrica, para que las pruebas de la
+    /// gramática sigan leyéndose sin repetir el juego de prefijos en cada
+    /// línea. Las pruebas con prefijos cambiados viven en `prefijos.rs`.
+    fn repartir(consulta: &str) -> Reparto<'_> {
+        super::repartir(&Prefijos::por_defecto(), consulta)
+    }
 
     #[test]
     fn una_letra_y_un_espacio_acotan() {
@@ -176,11 +185,11 @@ mod tests {
     fn todas_las_letras_de_la_tabla_acotan() {
         // Recorre la tabla en vez de repetirla: una letra que se agregue queda
         // probada sin tocar esto, que es lo que hace que la tabla valga la pena.
-        for (letra, adonde) in ACOTAN {
+        for (letra, adonde) in Prefijos::por_defecto().acotan() {
             let consulta = format!("{letra} algo");
             assert_eq!(
                 repartir(&consulta),
-                Reparto::Uno(*adonde, "algo"),
+                Reparto::Uno(adonde, "algo"),
                 "«{letra} » tendría que acotar"
             );
         }
@@ -268,6 +277,104 @@ mod tests {
     }
 }
 
+/// El reparto con prefijos cambiados (#85).
+///
+/// Si `repartir` o `por_prefijo` siguieran leyendo los caracteres de antes e
+/// ignoraran el parámetro, todas estas fallan: es lo que atrapan.
+#[cfg(test)]
+mod con_prefijos_cambiados {
+    use super::*;
+    use crate::catalogo::aplicacion::Origen;
+
+    fn con_shell(c: char) -> Prefijos {
+        Prefijos {
+            shell: c,
+            ..Prefijos::por_defecto()
+        }
+    }
+
+    #[test]
+    fn la_shell_responde_al_prefijo_nuevo() {
+        let filas = por_prefijo(&con_shell('/'), "/ls -la", 10).expect("«/» es de la shell");
+        assert_eq!(filas.len(), 1);
+        assert_eq!(filas[0].id, "ls -la");
+        assert_eq!(filas[0].origen, Origen::Comando);
+    }
+
+    #[test]
+    fn con_los_de_fabrica_la_barra_no_es_de_la_shell() {
+        assert!(por_prefijo(&Prefijos::por_defecto(), "/algo", 10).is_none());
+    }
+
+    #[test]
+    fn al_cambiar_la_shell_el_viejo_prefijo_deja_de_despachar() {
+        assert!(por_prefijo(&con_shell('/'), "> ls", 10).is_none());
+        assert!(por_prefijo(&Prefijos::por_defecto(), "> ls", 10).is_some());
+    }
+
+    #[test]
+    fn el_prefijo_de_la_shell_no_distingue_mayusculas() {
+        let p = con_shell('g');
+        for consulta in ["g algo", "G algo"] {
+            let filas = por_prefijo(&p, consulta, 10).expect("tendría que ser de la shell");
+            assert_eq!(filas[0].origen, Origen::Comando, "{consulta}");
+        }
+    }
+
+    #[test]
+    fn la_web_y_el_emoji_tambien_se_cambian() {
+        let p = Prefijos {
+            web: '!',
+            emoji: ';',
+            ..Prefijos::por_defecto()
+        };
+        assert!(por_prefijo(&p, "!rust", 10).is_some());
+        assert!(por_prefijo(&p, ";gato", 10).is_some());
+        assert!(por_prefijo(&p, "?rust", 10).is_none());
+        assert!(por_prefijo(&p, ":gato", 10).is_none());
+    }
+
+    #[test]
+    fn sin_consulta_no_hay_prefijo() {
+        assert!(por_prefijo(&Prefijos::por_defecto(), "", 10).is_none());
+        assert!(por_prefijo(&Prefijos::por_defecto(), "  ", 10).is_none());
+    }
+
+    #[test]
+    fn repartir_acota_con_la_letra_nueva() {
+        let p = Prefijos {
+            archivos: 'x',
+            ..Prefijos::por_defecto()
+        };
+        assert_eq!(
+            repartir(&p, "x algo"),
+            Reparto::Uno(Acotado::Archivos, "algo")
+        );
+        assert_eq!(
+            repartir(&p, "X algo"),
+            Reparto::Uno(Acotado::Archivos, "algo")
+        );
+    }
+
+    #[test]
+    fn repartir_con_la_letra_vieja_ya_no_acota() {
+        let p = Prefijos {
+            archivos: 'x',
+            ..Prefijos::por_defecto()
+        };
+        assert_eq!(repartir(&p, "f algo"), Reparto::Todos("f algo"));
+    }
+
+    #[test]
+    fn doblar_la_letra_nueva_escapa() {
+        let p = Prefijos {
+            ventanas: 'k',
+            ..Prefijos::por_defecto()
+        };
+        assert_eq!(repartir(&p, "kk 3"), Reparto::Todos("k 3"));
+    }
+}
+
 /// Que la ayuda de la ventana nombre todos los prefijos que existen.
 ///
 /// La ayuda vive en los catálogos de idioma y las letras en la tabla de acá:
@@ -296,7 +403,7 @@ mod ayuda {
         for idioma in ["es", "en"] {
             let ayuda = linea_de_la_ayuda(idioma);
 
-            for (letra, adonde) in ACOTAN {
+            for (letra, adonde) in Prefijos::por_defecto().acotan() {
                 assert!(
                     ayuda.contains(&format!("{letra} ")),
                     "{idioma}.yml no nombra «{letra} » ({adonde:?}): es un prefijo que nadie va a descubrir"
@@ -310,9 +417,9 @@ mod ayuda {
         for idioma in ["es", "en"] {
             let ayuda = linea_de_la_ayuda(idioma);
 
-            for prefijo in PREFIJOS {
+            for prefijo in Prefijos::por_defecto().de_un_caracter() {
                 assert!(
-                    ayuda.contains(*prefijo),
+                    ayuda.contains(prefijo),
                     "{idioma}.yml no nombra «{prefijo}»"
                 );
             }
