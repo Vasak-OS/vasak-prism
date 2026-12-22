@@ -59,6 +59,12 @@ pub struct Estado {
     pub secciones: Vec<crate::proveedores::configuracion::Seccion>,
     /// El idioma de la sesión, para elegir el nombre de cada sección.
     pub idioma: String,
+    /// Los prefijos del lanzador, leídos de `vasak.conf` una vez al arrancar.
+    ///
+    /// Como las secciones: un cambio desde Ajustes vale en la sesión siguiente.
+    /// Si la configuración falta o choca, son los de fábrica (ver
+    /// `proveedores::prefijos`).
+    pub prefijos: crate::proveedores::prefijos::Prefijos,
     /// Los archivos abiertos hace poco. La caché los relee sola cuando el
     /// archivo del escritorio cambia; el candado es porque Tauri atiende cada
     /// comando en su propio hilo.
@@ -93,14 +99,14 @@ pub fn buscar(
 
     // Un prefijo manda: es una elección explícita de quien escribe, y mezclar
     // aplicaciones ahí abajo sería ruido.
-    if let Some(filas) = crate::proveedores::por_prefijo(&consulta, limite) {
+    if let Some(filas) = crate::proveedores::por_prefijo(&estado.prefijos, &consulta, limite) {
         return filas;
     }
 
     // Y una letra con un espacio acota a uno solo. Va después de los prefijos
     // de un carácter: `> f algo` es un comando que empieza con «f», no una
     // búsqueda de archivos.
-    let (acotado, consulta) = match crate::proveedores::repartir(&consulta) {
+    let (acotado, consulta) = match crate::proveedores::repartir(&estado.prefijos, &consulta) {
         crate::proveedores::Reparto::Uno(adonde, resto) => (Some(adonde), resto.to_string()),
         crate::proveedores::Reparto::Todos(entera) => (None, entera.to_string()),
     };
