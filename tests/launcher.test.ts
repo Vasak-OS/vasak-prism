@@ -504,6 +504,102 @@ describe('el teclado', () => {
 			expect(wasHidden()).toBe(false);
 		});
 
+		test('un Enter mantenido apretado confirma pero no alcanza para cerrar', async () => {
+			// La repetición de una tecla sostenida no es un segundo apretón: sin
+			// ignorarla, mantener Enter confirma con el primer evento y cierra con
+			// el siguiente.
+			await conProcesos('4242');
+
+			await press('Enter');
+			await view?.get('input').trigger('keydown', { key: 'Enter', repeat: true });
+			await settle();
+
+			expect(confirmationText()).toContain('lanzador.confirmarCierre');
+			expect(killRequests()).toHaveLength(0);
+			expect(wasHidden()).toBe(false);
+
+			// Un Enter aparte, sin repetición, sí confirma el cierre.
+			await press('Enter');
+
+			expect(killRequests()).toHaveLength(1);
+		});
+
+		test('las flechas siguen repitiendo con la tecla sostenida', async () => {
+			await conProcesos('111', '222');
+
+			await view?.get('input').trigger('keydown', { key: 'ArrowDown', repeat: true });
+			await settle();
+			await press('Enter');
+			await press('Enter');
+
+			expect(killRequests()[0]?.args.pid).toBe('222');
+		});
+
+		test('con el cierre en vuelo otro Enter no manda la señal dos veces', async () => {
+			await conProcesos('4242');
+			let soltar = () => {};
+			contestar(
+				'matar_proceso',
+				() =>
+					new Promise<undefined>((done) => {
+						soltar = () => done(undefined);
+					})
+			);
+
+			await press('Enter');
+			await press('Enter');
+			expect(killRequests()).toHaveLength(1);
+
+			// El primero sigue sin contestar: otro Enter no tiene que mandar uno más.
+			await press('Enter');
+			expect(killRequests()).toHaveLength(1);
+
+			soltar();
+			await settle();
+			expect(wasHidden()).toBe(true);
+		});
+
+		test('un rechazo viejo no pisa la confirmación nueva', async () => {
+			// El cierre de A queda en vuelo; se escribe otra cosa y se confirma B.
+			// Cuando A por fin falla, el cartel de B tiene que seguir ahí y el
+			// error de A no tiene que aparecer.
+			let rechazarA = () => {};
+			let cual = 0;
+			contestar('buscar', async () => {
+				cual++;
+				return [fromProvider('proceso', cual === 1 ? '111' : '222')];
+			});
+			contestar(
+				'matar_proceso',
+				() =>
+					new Promise<undefined>((_, rechazar) => {
+						rechazarA = () => rechazar(new Error('lanzador.cierreSinPermiso'));
+					})
+			);
+			view = mount(Launcher);
+			await type('a');
+			await sleep(AFTER_DELAY);
+			await settle();
+
+			await press('Enter');
+			await press('Enter');
+			expect(killRequests()).toHaveLength(1);
+			expect(killRequests()[0]?.args.pid).toBe('111');
+
+			await type('b');
+			await sleep(AFTER_DELAY);
+			await settle();
+			await press('Enter');
+			expect(confirmationText()).toContain('lanzador.confirmarCierre');
+
+			rechazarA();
+			await settle();
+
+			expect(confirmationText()).toContain('lanzador.confirmarCierre');
+			expect(confirmationText()).not.toContain('lanzador.cierreSinPermiso');
+			expect(wasHidden()).toBe(false);
+		});
+
 		test('elegir otra fila con una confirmación pendiente confirma la nueva y no cierra la anterior', async () => {
 			await conProcesos('111', '222');
 

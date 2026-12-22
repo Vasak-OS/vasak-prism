@@ -66,6 +66,11 @@ let queryNumber = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let stopCatalogListener: UnlistenFn | null = null;
 let stopShownListener: UnlistenFn | null = null;
+/** Hay un cierre en vuelo: no mandar otro para el mismo proceso. */
+let killPending = false;
+/** La «generación» de la interacción; cambia al escribir, resetear o confirmar
+ *  otra fila, para descartar el rechazo de un pedido que ya quedó viejo. */
+let actionGen = 0;
 
 async function runQuery(text: string) {
 	const mine = ++queryNumber;
@@ -130,8 +135,20 @@ async function choose(index: number) {
 	if (result.origen === 'proceso' && confirming.value?.id !== result.id) {
 		confirming.value = result;
 		actionError.value = '';
+		// Nueva confirmación: lo que haya en vuelo ya no manda sobre la pantalla.
+		actionGen++;
 		return;
 	}
+
+	// `choose` no se espera desde `onKey`, así que un segundo Enter puede entrar
+	// antes de que el primero termine. `killPending` evita mandar dos veces la
+	// señal al mismo proceso; `gen` recuerda la interacción de este pedido para
+	// no dejar que un rechazo viejo pise una confirmación nueva.
+	if (result.origen === 'proceso') {
+		if (killPending) return;
+		killPending = true;
+	}
+	const gen = actionGen;
 
 	try {
 		await chooseInBackend(result);
@@ -139,16 +156,22 @@ async function choose(index: number) {
 		// Un proceso que no se pudo cerrar se lo dice al usuario y la ventana
 		// queda abierta: un «no tenés permiso» o un «ya no existe» que se esconde
 		// sin dejar rastro parece que se cerró (decisión 2: nunca roto). El
-		// backend manda una clave de i18n como mensaje.
+		// backend manda una clave de i18n como mensaje. Pero sólo si nadie se
+		// movió mientras tanto: un rechazo que llega después de que el usuario
+		// escribió o confirmó otra fila no tiene que pisar lo que hay ahora.
 		if (result.origen === 'proceso') {
-			actionError.value = mensajeDeError(error);
-			confirming.value = null;
+			if (gen === actionGen) {
+				actionError.value = mensajeDeError(error);
+				confirming.value = null;
+			}
 			return;
 		}
 		// El resto se esconde igual: dejar la ventana abierta con la consulta
 		// puesta parece que no se apretó nada, y a esta altura ya se mira otra
 		// cosa. Lo que falló va al diario.
 		console.error('No se pudo abrir', result.id, error);
+	} finally {
+		if (result.origen === 'proceso') killPending = false;
 	}
 
 	await close();
@@ -164,6 +187,8 @@ function mensajeDeError(error: unknown): string {
 function cancelConfirm() {
 	confirming.value = null;
 	actionError.value = '';
+	// Cambió la interacción: un pedido en vuelo ya no debe pisar la pantalla.
+	actionGen++;
 }
 
 /** Deja la ventana como recién abierta, sin tocarla. */
@@ -195,6 +220,11 @@ function onKey(event: KeyboardEvent) {
 			break;
 		case 'Enter':
 			event.preventDefault();
+			// Un Enter mantenido apretado repite el evento: se ignora la
+			// repetición. Si no, al confirmar un proceso la misma tecla sostenida
+			// lo cerraría sin un segundo apretón aparte, que es justo lo que la
+			// confirmación tiene que exigir. Las flechas sí repiten, para navegar.
+			if (event.repeat) break;
 			choose(selected.value);
 			break;
 		case 'Escape':

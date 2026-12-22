@@ -261,18 +261,21 @@ fn parsear_fila_net(linea: &str) -> Option<FilaNet> {
     })
 }
 
-/// El inodo del socket que ocupa un puerto, buscándolo en el contenido de un
-/// archivo `/proc/net/*`.
+/// Los inodos de los sockets que ocupan un puerto, en el orden del archivo
+/// `/proc/net/*`.
 ///
-/// `estados` dice qué estados cuentan: `[0A]` para el LISTEN de TCP, `[07]` para
-/// UDP. Un inodo cero es un socket sin proceso dueño (del núcleo) y no sirve
-/// para cerrar nada, así que no cuenta.
-fn inodo_en_puerto(contenido: &str, puerto: u16, estados: &[u8]) -> Option<u64> {
+/// `estados` dice qué estados cuentan: `[0A]` para el LISTEN de TCP, `[07, 01]`
+/// para UDP. Un inodo cero es un socket sin proceso dueño (del núcleo) y no
+/// sirve para cerrar nada, así que no cuenta. Devuelve **todos** los que
+/// matchean, no el primero: un puerto puede tener más de un socket, y que el
+/// primero no tenga dueño visible no quiere decir que ninguno lo tenga.
+fn inodos_en_puerto(contenido: &str, puerto: u16, estados: &[u8]) -> Vec<u64> {
     contenido
         .lines()
         .filter_map(parsear_fila_net)
-        .find(|fila| fila.puerto == puerto && fila.inodo != 0 && estados.contains(&fila.estado))
+        .filter(|fila| fila.puerto == puerto && fila.inodo != 0 && estados.contains(&fila.estado))
         .map(|fila| fila.inodo)
+        .collect()
 }
 
 // --- De acá para abajo, lo que toca el sistema. No se prueba contra la máquina
@@ -422,25 +425,27 @@ fn leer_proceso(proc: &Path, pid: u32) -> Option<Proceso> {
 /// inodo del socket que tiene el puerto, y busca su dueño entre los descriptores
 /// abiertos de cada proceso. Prueba los inodos en orden —el TCP que escucha
 /// primero, que es el caso normal— y se queda con el **primero cuyo dueño se
-/// puede resolver**: si el primer socket es de otro usuario y sus descriptores
-/// no se pueden mirar, sigue con el siguiente en vez de rendirse, que si no
-/// dejaría sin contestar un puerto que sí tiene un dueño visible en otra tabla.
+/// puede resolver**: si un socket es de otro usuario y sus descriptores no se
+/// pueden mirar, sigue con el siguiente —en la misma tabla y en las otras— en
+/// vez de rendirse, que si no dejaría sin contestar un puerto que sí tiene un
+/// dueño visible en otra fila.
 fn pid_en_puerto(proc: &Path, puerto: u16) -> Option<u32> {
     let net = proc.join("net");
     let tcp = ["tcp", "tcp6"]
         .into_iter()
-        .filter_map(|archivo| leer_inodo(&net.join(archivo), puerto, &[TCP_LISTEN]));
+        .flat_map(|archivo| leer_inodos(&net.join(archivo), puerto, &[TCP_LISTEN]));
     let udp = ["udp", "udp6"]
         .into_iter()
-        .filter_map(|archivo| leer_inodo(&net.join(archivo), puerto, &UDP_ESTADOS));
+        .flat_map(|archivo| leer_inodos(&net.join(archivo), puerto, &UDP_ESTADOS));
 
     tcp.chain(udp).find_map(|inodo| pid_del_inodo(proc, inodo))
 }
 
-/// Lee un archivo de `net` y saca el inodo del puerto, si está.
-fn leer_inodo(ruta: &Path, puerto: u16, estados: &[u8]) -> Option<u64> {
-    let contenido = std::fs::read_to_string(ruta).ok()?;
-    inodo_en_puerto(&contenido, puerto, estados)
+/// Lee un archivo de `net` y saca los inodos del puerto.
+fn leer_inodos(ruta: &Path, puerto: u16, estados: &[u8]) -> Vec<u64> {
+    std::fs::read_to_string(ruta)
+        .map(|contenido| inodos_en_puerto(&contenido, puerto, estados))
+        .unwrap_or_default()
 }
 
 /// El PID que tiene abierto un inodo de socket.
@@ -861,8 +866,8 @@ mod tests {
 
     #[test]
     fn busca_el_inodo_del_puerto_que_escucha() {
-        assert_eq!(inodo_en_puerto(&tcp(), 8080, &[TCP_LISTEN]), Some(55555));
-        assert_eq!(inodo_en_puerto(&tcp(), 22, &[TCP_LISTEN]), Some(11111));
+        assert_eq!(inodos_en_puerto(&tcp(), 8080, &[TCP_LISTEN]), vec![55555]);
+        assert_eq!(inodos_en_puerto(&tcp(), 22, &[TCP_LISTEN]), vec![11111]);
     }
 
     #[test]
@@ -870,33 +875,45 @@ mod tests {
         // El cliente de la conexión 8080 usa otro puerto local; y la fila
         // establecida con puerto local 8080 (estado 01) no es el LISTEN.
         let solo_conexion = [ENCABEZADO, CONEXION_8080].join("\n");
-        assert_eq!(inodo_en_puerto(&solo_conexion, 8080, &[TCP_LISTEN]), None);
+        assert!(inodos_en_puerto(&solo_conexion, 8080, &[TCP_LISTEN]).is_empty());
         // Con la escucha presente, gana la escucha y no la conexión.
-        assert_eq!(inodo_en_puerto(&tcp(), 8080, &[TCP_LISTEN]), Some(55555));
+        assert_eq!(inodos_en_puerto(&tcp(), 8080, &[TCP_LISTEN]), vec![55555]);
     }
 
     #[test]
     fn un_puerto_que_nadie_escucha_no_devuelve_inodo() {
-        assert_eq!(inodo_en_puerto(&tcp(), 4000, &[TCP_LISTEN]), None);
-        assert_eq!(inodo_en_puerto("", 8080, &[TCP_LISTEN]), None);
+        assert!(inodos_en_puerto(&tcp(), 4000, &[TCP_LISTEN]).is_empty());
+        assert!(inodos_en_puerto("", 8080, &[TCP_LISTEN]).is_empty());
     }
 
     #[test]
     fn un_inodo_cero_no_cuenta() {
-        assert_eq!(inodo_en_puerto(&tcp(), 9000, &[TCP_LISTEN]), None);
+        assert!(inodos_en_puerto(&tcp(), 9000, &[TCP_LISTEN]).is_empty());
+    }
+
+    #[test]
+    fn devuelve_todos_los_inodos_del_puerto_en_el_orden_del_archivo() {
+        // Un puerto puede tener más de un socket en la misma tabla (por ejemplo
+        // con `SO_REUSEPORT`): los devuelve todos, no sólo el primero.
+        let otro = ESCUCHA_8080.replace("55555", "44444");
+        let tabla = [ENCABEZADO, ESCUCHA_8080, otro.as_str()].join("\n");
+        assert_eq!(
+            inodos_en_puerto(&tabla, 8080, &[TCP_LISTEN]),
+            vec![55555, 44444]
+        );
     }
 
     #[test]
     fn solo_matchean_los_estados_pedidos() {
         let udp = [ENCABEZADO, UDP_5353].join("\n");
-        assert_eq!(inodo_en_puerto(&udp, 5353, &[0x07]), Some(88888));
-        assert_eq!(inodo_en_puerto(&udp, 5353, &[TCP_LISTEN]), None);
+        assert_eq!(inodos_en_puerto(&udp, 5353, &[0x07]), vec![88888]);
+        assert!(inodos_en_puerto(&udp, 5353, &[TCP_LISTEN]).is_empty());
     }
 
     #[test]
     fn el_ipv6_tambien_se_busca_por_puerto() {
         let v6 = [ENCABEZADO, ESCUCHA_V6_3000].join("\n");
-        assert_eq!(inodo_en_puerto(&v6, 3000, &[TCP_LISTEN]), Some(77777));
+        assert_eq!(inodos_en_puerto(&v6, 3000, &[TCP_LISTEN]), vec![77777]);
     }
 
     // --- armar: la decisión entera, sin tocar el sistema ----------------------
@@ -1186,6 +1203,21 @@ mod tests {
         arbol.socket(500, 3, 77777);
 
         assert_eq!(pid_en_puerto(arbol.ruta(), 3000), Some(500));
+    }
+
+    #[test]
+    fn si_el_primer_socket_de_la_misma_tabla_no_tiene_dueno_sigue_con_el_segundo() {
+        // Dos filas del mismo puerto en una sola tabla: la primera (inodo 44444)
+        // es de otro usuario y nadie visible la tiene abierta; la segunda (55555)
+        // sí tiene dueño. Quedarse sólo con el primer inodo dejaba el puerto sin
+        // contestar.
+        let arbol = Arbol::nuevo("misma-tabla");
+        let sin_dueno = ESCUCHA_8080.replace("55555", "44444");
+        arbol.net("tcp", &[sin_dueno.as_str(), ESCUCHA_8080]);
+        arbol.proceso(750, "servidor", b"");
+        arbol.socket(750, 3, 55555);
+
+        assert_eq!(pid_en_puerto(arbol.ruta(), 8080), Some(750));
     }
 
     #[test]
