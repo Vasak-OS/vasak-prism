@@ -352,6 +352,25 @@ pub fn ejecutar(estado: State<'_, Estado>, comando_escrito: String) -> Result<()
     comando::lanzar(&argumentos)
 }
 
+/// Arma el `wl-copy` con el que `copiar` manda el texto al portapapeles.
+///
+/// Separado de `copiar` para poder comprobar sus argumentos sin spawnear el
+/// proceso: `copiar` sólo le agrega `.spawn()`. `--type text/plain` hace que el
+/// contenido viaje como texto plano y no se lo infiera: un fragmento como
+/// `<b>hola</b>` que `wl-copy` ofreciera como `text/html` se pegaría con formato
+/// donde se espera literal.
+fn comando_copiar() -> std::process::Command {
+    use std::process::{Command, Stdio};
+
+    let mut comando = Command::new("wl-copy");
+    comando
+        .args(["--type", "text/plain"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    comando
+}
+
 /// Copia un texto al portapapeles.
 ///
 /// Por `wl-copy` y no por una API de Wayland propia: en esta sesión el
@@ -361,12 +380,8 @@ pub fn ejecutar(estado: State<'_, Estado>, comando_escrito: String) -> Result<()
 #[tauri::command]
 pub fn copiar(texto: String) -> Result<(), String> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
 
-    let mut hijo = Command::new("wl-copy")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    let mut hijo = comando_copiar()
         .spawn()
         .map_err(|error| format!("no se pudo copiar: {error}"))?;
 
@@ -441,6 +456,20 @@ pub fn lanzar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copiar_manda_el_contenido_como_texto_plano_a_wl_copy() {
+        let comando = comando_copiar();
+        assert_eq!(comando.get_program().to_string_lossy(), "wl-copy");
+        let args: Vec<String> = comando
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2).any(|w| w == ["--type", "text/plain"]),
+            "faltan `--type text/plain` en {args:?}"
+        );
+    }
 
     #[test]
     fn matar_proceso_con_un_id_que_no_es_numero_devuelve_la_clave_de_pid_invalido() {
