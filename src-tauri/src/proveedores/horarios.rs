@@ -1031,6 +1031,24 @@ mod tests {
     }
 
     #[test]
+    fn sin_zona_de_sistema_la_consulta_no_contesta() {
+        // Mostrar la hora de UTC rotulada como «hora local» sería una respuesta
+        // equivocada: sin zona del sistema no se contesta, ni nombrando el destino.
+        assert!(fila_con("ahora en tokyo", false, verano(), None).is_none());
+        assert!(fila_con("3pm tokyo a londres", false, verano(), None).is_none());
+        assert!(fila_con("ahora", true, verano(), None).is_none());
+    }
+
+    #[test]
+    fn con_zona_de_sistema_la_consulta_contesta() {
+        let fila = fila_con("ahora en tokyo", false, verano(), Some(Tz::UTC))
+            .expect("con zona del sistema contesta");
+        assert_eq!(fila.id, "21:00");
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.horaEn"));
+        assert_eq!(fila.subtitulo_dato.as_deref(), Some("Tokio"));
+    }
+
+    #[test]
     fn la_fila_del_sistema_contesta_con_una_hora_y_deja_pasar_lo_demas() {
         // Con el reloj real no se puede fijar la hora, pero sí la forma.
         let fila = fila("ahora en tokyo", false).expect("nombra una zona");
