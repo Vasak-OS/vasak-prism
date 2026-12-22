@@ -16,7 +16,11 @@ const PUNTAJE: f64 = 1000.0;
 const ICONO: &str = "accessories-calculator";
 
 /// Con esto adelante, lo que sigue es una cuenta y punto.
-const FORZAR: char = '=';
+///
+/// `pub(crate)` para que `prefijos` lo reserve: es un prefijo fijo del
+/// lanzador, y un prefijo configurable que lo pisara dejaría la calculadora sin
+/// forma de forzarse (`por_prefijo` atraparía `=2+2` antes).
+pub(crate) const FORZAR: char = '=';
 
 /// La respuesta a la consulta, si es una cuenta o una conversión.
 pub fn resolver(consulta: &str) -> Option<Resultado> {

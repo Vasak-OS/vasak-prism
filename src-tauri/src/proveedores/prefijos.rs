@@ -124,6 +124,17 @@ impl Prefijos {
                     });
                 }
             }
+            // Y contra los prefijos fijos que no se delegan: hoy el `=` de la
+            // calculadora. `por_prefijo` prueba estos prefijos antes que la
+            // cuenta, así que `shell = "="` dejaría `=2+2` sin dar «4».
+            for &reservado in &RESERVADOS {
+                if chocan(a, reservado) {
+                    return Err(Choque::Reservado {
+                        clave: clave_a,
+                        caracter: reservado,
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -141,6 +152,16 @@ impl Prefijos {
 
         let Some(prefixes) = conf.get("launcher").and_then(|l| l.get("prefixes")) else {
             return Ok(prefijos);
+        };
+
+        // Presente pero no un objeto —una cadena, un número, `null`, una lista—
+        // es una configuración mal hecha: sin esta guarda cada clave buscada
+        // daría `None` y se devolverían los de fábrica en silencio, justo lo que
+        // el descarte registrado promete no hacer.
+        let Some(prefixes) = prefixes.as_object() else {
+            return Err(Choque::SeccionInvalida {
+                valor: prefixes.to_string(),
+            });
         };
 
         let campos: [(&'static str, &mut char); 6] = [
@@ -166,10 +187,12 @@ impl Prefijos {
 /// Un valor de la configuración, convertido al único carácter que tiene que
 /// ser.
 ///
-/// Tiene que ser una cadena de un solo carácter que no sea un espacio: un
-/// prefijo vacío no se puede escribir, uno de varios caracteres no lo entiende
-/// la gramática de un carácter del lanzador, y un espacio es justo el separador
-/// con que `repartir` corta lo acotado.
+/// Tiene que ser una cadena de un solo carácter imprimible: un prefijo vacío no
+/// se puede escribir, uno de varios caracteres no lo entiende la gramática de un
+/// carácter del lanzador, un espacio es justo el separador con que `repartir`
+/// corta lo acotado, y un carácter de control (NUL, ESC, DEL…) no se puede
+/// teclear, así que dejar pasar `"\u{0}"` pisaría el prefijo con algo que nadie
+/// podría escribir.
 fn un_caracter(clave: &'static str, valor: &serde_json::Value) -> Result<char, Choque> {
     let invalido = || Choque::Invalido {
         clave,
@@ -179,10 +202,19 @@ fn un_caracter(clave: &'static str, valor: &serde_json::Value) -> Result<char, C
     let texto = valor.as_str().ok_or_else(invalido)?;
     let mut caracteres = texto.chars();
     match (caracteres.next(), caracteres.next()) {
-        (Some(unico), None) if !unico.is_whitespace() => Ok(unico),
+        (Some(unico), None) if !unico.is_whitespace() && !unico.is_control() => Ok(unico),
         _ => Err(invalido()),
     }
 }
+
+/// Prefijos fijos del lanzador que ningún prefijo configurable puede pisar.
+///
+/// Hoy sólo el `=` con que la calculadora fuerza una cuenta
+/// (`calculo::FORZAR`): como `por_prefijo` prueba shell, web y emoji antes de
+/// que `comandos::buscar` llegue a la cuenta, un prefijo del usuario igual a `=`
+/// atraparía `=2+2` y la calculadora no se dispararía nunca. Se toma de la
+/// constante real para que no se desincronice si cambia.
+const RESERVADOS: [char; 1] = [super::calculo::FORZAR];
 
 /// Si dos prefijos chocan: sin distinguir mayúsculas ASCII, uno es prefijo del
 /// otro.
@@ -209,6 +241,18 @@ pub enum Choque {
         /// Lo que decía, para el mensaje.
         valor: String,
     },
+    /// Un prefijo pisa uno fijo del lanzador (hoy, el `=` de la calculadora).
+    Reservado {
+        /// La clave que lo pisaba.
+        clave: &'static str,
+        /// El carácter reservado, para el mensaje.
+        caracter: char,
+    },
+    /// La sección `launcher.prefixes` existe pero no es un objeto.
+    SeccionInvalida {
+        /// Lo que decía, para el mensaje.
+        valor: String,
+    },
 }
 
 impl std::fmt::Display for Choque {
@@ -221,6 +265,15 @@ impl std::fmt::Display for Choque {
             } => write!(f, "«{uno}» y «{otro}» usan el mismo prefijo «{caracter}»"),
             Choque::Invalido { clave, valor } => {
                 write!(f, "«{clave}» = {valor} no es un único carácter")
+            }
+            Choque::Reservado { clave, caracter } => {
+                write!(f, "«{clave}» usa «{caracter}», que es un prefijo reservado")
+            }
+            Choque::SeccionInvalida { valor } => {
+                write!(
+                    f,
+                    "«launcher.prefixes» = {valor} no es un objeto de prefijos"
+                )
             }
         }
     }
@@ -240,12 +293,35 @@ pub fn leer<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Prefijos {
     let Ok(ruta) = app.config_manager().config_path() else {
         return Prefijos::por_defecto();
     };
-    let Ok(texto) = std::fs::read_to_string(&ruta) else {
-        return Prefijos::por_defecto();
+    desde_ruta(&ruta)
+}
+
+/// Lee, parsea y valida los prefijos de un archivo `vasak.conf`.
+///
+/// Separado de `leer` para poder probarlo con un archivo de verdad sin un
+/// `AppHandle`. Cada descarte se registra —archivo ilegible, JSON roto o
+/// prefijos que chocan—; que el archivo falte no, porque no tenerlo es lo
+/// normal.
+fn desde_ruta(ruta: &std::path::Path) -> Prefijos {
+    let texto = match std::fs::read_to_string(ruta) {
+        Ok(texto) => texto,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Prefijos::por_defecto(),
+        Err(e) => {
+            eprintln!(
+                "[vasak-prism] no pude leer {} ({e}): uso los prefijos de fábrica",
+                ruta.display()
+            );
+            return Prefijos::por_defecto();
+        }
     };
     let conf: serde_json::Value = match serde_json::from_str(&texto) {
         Ok(conf) => conf,
-        Err(_) => return Prefijos::por_defecto(),
+        Err(e) => {
+            eprintln!(
+                "[vasak-prism] vasak.conf no es JSON válido ({e}): uso los prefijos de fábrica"
+            );
+            return Prefijos::por_defecto();
+        }
     };
 
     match Prefijos::desde_vasak_conf(&conf) {
@@ -493,5 +569,152 @@ mod tests {
         let mala = json!({ "launcher": { "prefixes": { "shell": "q", "web": "q" } } });
         let usados = Prefijos::desde_vasak_conf(&mala).unwrap_or_else(|_| Prefijos::por_defecto());
         assert_eq!(usados, Prefijos::por_defecto());
+    }
+
+    // --- Fix: caracteres de control ----------------------------------------
+
+    #[test]
+    fn un_caracter_de_control_es_invalido_como_prefijo() {
+        for control in ["\u{0}", "\u{1b}", "\u{7f}"] {
+            let conf = json!({ "launcher": { "prefixes": { "shell": control } } });
+            assert!(
+                matches!(
+                    Prefijos::desde_vasak_conf(&conf),
+                    Err(Choque::Invalido { clave: "shell", .. })
+                ),
+                "{control:?} no se puede teclear y tendría que ser inválido"
+            );
+        }
+    }
+
+    #[test]
+    fn un_signo_imprimible_sigue_siendo_valido_como_prefijo() {
+        let conf = json!({ "launcher": { "prefixes": { "shell": "!" } } });
+        assert_eq!(Prefijos::desde_vasak_conf(&conf).unwrap().shell, '!');
+    }
+
+    // --- Fix: el `=` de la calculadora está reservado ------------------------
+
+    #[test]
+    fn el_igual_de_la_calculadora_no_se_puede_usar_como_prefijo() {
+        for clave in ["shell", "apps"] {
+            let conf = json!({ "launcher": { "prefixes": { clave: "=" } } });
+            match Prefijos::desde_vasak_conf(&conf) {
+                Err(Choque::Reservado { clave: c, caracter }) => {
+                    assert_eq!(c, clave);
+                    assert_eq!(caracter, '=');
+                }
+                otra => panic!("«{clave}» = «=» tendría que ser reservado, salió {otra:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn el_mensaje_de_lo_reservado_nombra_la_clave_y_el_igual() {
+        let msg = Choque::Reservado {
+            clave: "shell",
+            caracter: '=',
+        }
+        .to_string();
+        assert!(msg.contains("shell") && msg.contains('='));
+    }
+
+    // --- Fix: `launcher.prefixes` presente pero no es un objeto --------------
+
+    #[test]
+    fn una_seccion_prefixes_que_no_es_objeto_es_invalida() {
+        for mala in [json!(null), json!("foo"), json!(5), json!(["a"])] {
+            let conf = json!({ "launcher": { "prefixes": mala } });
+            assert!(
+                matches!(
+                    Prefijos::desde_vasak_conf(&conf),
+                    Err(Choque::SeccionInvalida { .. })
+                ),
+                "{mala:?} no es un objeto y tendría que ser inválido"
+            );
+        }
+    }
+
+    #[test]
+    fn una_seccion_prefixes_vacia_deja_los_de_fabrica() {
+        let conf = json!({ "launcher": { "prefixes": {} } });
+        assert_eq!(
+            Prefijos::desde_vasak_conf(&conf),
+            Ok(Prefijos::por_defecto())
+        );
+    }
+
+    #[test]
+    fn el_mensaje_de_la_seccion_invalida_nombra_la_seccion() {
+        let msg = Choque::SeccionInvalida {
+            valor: "\"foo\"".into(),
+        }
+        .to_string();
+        assert!(msg.contains("launcher.prefixes") && msg.contains("foo"));
+    }
+
+    // --- `desde_ruta`: el contrato de caída a fábrica con un archivo real ----
+
+    /// Ruta temporal única que se borra al soltarla, falle o no la prueba.
+    struct Temporal(std::path::PathBuf);
+
+    impl Temporal {
+        fn nueva(nombre: &str) -> Self {
+            Self(std::env::temp_dir().join(format!(
+                "vasak-prism-prefijos-{}-{nombre}",
+                std::process::id()
+            )))
+        }
+
+        fn con_texto(nombre: &str, texto: &str) -> Self {
+            let t = Self::nueva(nombre);
+            std::fs::write(&t.0, texto).unwrap();
+            t
+        }
+    }
+
+    impl Drop for Temporal {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn un_archivo_que_no_existe_deja_los_de_fabrica() {
+        let t = Temporal::nueva("inexistente");
+        assert_eq!(desde_ruta(&t.0), Prefijos::por_defecto());
+    }
+
+    #[test]
+    fn una_ruta_que_es_un_directorio_deja_los_de_fabrica() {
+        let t = Temporal::nueva("directorio");
+        std::fs::create_dir(&t.0).unwrap();
+        assert_eq!(desde_ruta(&t.0), Prefijos::por_defecto());
+    }
+
+    #[test]
+    fn un_archivo_con_json_roto_deja_los_de_fabrica() {
+        let t = Temporal::con_texto("json-roto", "{");
+        assert_eq!(desde_ruta(&t.0), Prefijos::por_defecto());
+    }
+
+    #[test]
+    fn un_archivo_con_prefijos_que_chocan_deja_los_de_fabrica() {
+        let t = Temporal::con_texto(
+            "choque",
+            r#"{"launcher":{"prefixes":{"shell":"q","web":"q"}}}"#,
+        );
+        assert_eq!(desde_ruta(&t.0), Prefijos::por_defecto());
+    }
+
+    #[test]
+    fn un_archivo_con_un_override_valido_lo_aplica() {
+        let t = Temporal::con_texto("valido", r#"{"launcher":{"prefixes":{"shell":"/"}}}"#);
+        let esperado = Prefijos {
+            shell: '/',
+            ..Prefijos::por_defecto()
+        };
+        assert_eq!(desde_ruta(&t.0), esperado);
     }
 }
