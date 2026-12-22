@@ -647,6 +647,21 @@ mod tests {
         assert_eq!(filas[0].id, "ver copiado");
     }
 
+    /// Prueba de caracterización, no de un fix: blinda que el contenido del
+    /// portapapeles se inserta literal y no se vuelve a expandir. Un portapapeles
+    /// con `{fecha}` adentro no puede resolverse ni entrar en bucle.
+    #[test]
+    fn el_contenido_del_portapapeles_no_se_vuelve_a_expandir() {
+        assert_eq!(expandir("{portapapeles}", fijo(), "{fecha}"), "{fecha}");
+        assert_eq!(
+            expandir("{portapapeles}", fijo(), "{portapapeles}"),
+            "{portapapeles}"
+        );
+        let f = con(&[("pega", "{portapapeles}")]);
+        let filas = responder("pega", &f, fijo(), "{fecha}", 10);
+        assert_eq!(filas[0].id, "{fecha}");
+    }
+
     #[test]
     fn cursor_se_quita_sin_dejar_el_marcador_literal() {
         assert_eq!(expandir("a {cursor} b", fijo(), ""), "a  b");
