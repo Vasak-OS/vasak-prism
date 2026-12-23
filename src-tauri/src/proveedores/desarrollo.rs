@@ -445,3 +445,301 @@ fn fila_password(arg: &str) -> Resultado {
         ICONO_OK,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn es_hex(texto: &str) -> bool {
+        texto.chars().all(|c| c.is_ascii_hexdigit())
+    }
+
+    // --- Hashes ---
+
+    #[test]
+    fn sha256_de_abc_es_el_vector_conocido() {
+        assert_eq!(
+            sha256_hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn md5_de_abc_es_el_vector_conocido() {
+        assert_eq!(md5_hex("abc"), "900150983cd24fb0d6963f7d28e17f72");
+    }
+
+    #[test]
+    fn sha1_de_abc_es_el_vector_conocido() {
+        assert_eq!(sha1_hex("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+    }
+
+    #[test]
+    fn el_hash_del_texto_vacio_esta_definido() {
+        assert_eq!(
+            sha256_hex(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(md5_hex(""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(sha1_hex(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    }
+
+    #[test]
+    fn el_hash_por_el_despacho_copia_el_hex_y_sin_texto_no_contesta() {
+        let fila = responder("sha256 abc").expect("es un hash");
+        assert_eq!(fila.titulo, sha256_hex("abc"));
+        assert_eq!(fila.id, fila.titulo);
+        assert!(responder("sha256").is_none());
+        assert!(responder("md5   ").is_none());
+    }
+
+    // --- base64 ---
+
+    #[test]
+    fn base64_de_hola_es_el_vector_conocido() {
+        assert_eq!(base64_encode("hola"), "aG9sYQ==");
+    }
+
+    #[test]
+    fn base64_ida_y_vuelta_conserva_utf8_y_simbolos() {
+        for texto in ["ñandú → €", "a/b+c=d?&%", "日本語 🚀", "línea1\nlínea2\t!"] {
+            assert_eq!(base64_decode(&base64_encode(texto)).as_deref(), Ok(texto));
+        }
+    }
+
+    #[test]
+    fn base64_invalido_da_error() {
+        assert!(base64_decode("***no es base64***").is_err());
+        // Base64 válido cuyo contenido no es UTF-8.
+        assert!(base64_decode("/w==").is_err());
+    }
+
+    #[test]
+    fn los_alias_b64_y_b64d_contestan_igual_que_base64() {
+        assert_eq!(responder("b64 hola").unwrap().titulo, "aG9sYQ==");
+        assert_eq!(responder("base64 hola").unwrap().titulo, "aG9sYQ==");
+        assert_eq!(responder("b64d aG9sYQ==").unwrap().titulo, "hola");
+        assert_eq!(responder("base64d aG9sYQ==").unwrap().titulo, "hola");
+    }
+
+    #[test]
+    fn un_base64_roto_por_el_despacho_marca_la_fila_invalida() {
+        let fila = responder("b64d ***").expect("contesta igual");
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.base64Invalido"));
+        assert_eq!(fila.id, "***");
+    }
+
+    // --- UUID ---
+
+    #[test]
+    fn el_uuid_tiene_forma_version_4_y_variante_correctas() {
+        let uuid = uuid_v4();
+        let grupos: Vec<&str> = uuid.split('-').collect();
+        let largos: Vec<usize> = grupos.iter().map(|g| g.len()).collect();
+        assert_eq!(largos, [8, 4, 4, 4, 12], "forma 8-4-4-4-12: {uuid}");
+        assert!(grupos.iter().all(|g| es_hex(g)), "sólo hex: {uuid}");
+        assert!(grupos[2].starts_with('4'), "versión 4: {uuid}");
+        let variante = grupos[3].chars().next().unwrap();
+        assert!("89ab".contains(variante), "variante RFC 4122: {uuid}");
+    }
+
+    #[test]
+    fn dos_uuid_seguidos_son_distintos() {
+        assert_ne!(uuid_v4(), uuid_v4());
+    }
+
+    // --- Timestamp ---
+
+    #[test]
+    fn el_epoch_cero_es_el_primero_de_enero_de_1970() {
+        assert_eq!(epoch_a_fecha(0).as_deref(), Some("1970-01-01 00:00:00 UTC"));
+    }
+
+    #[test]
+    fn epoch_y_fecha_van_y_vuelven() {
+        for n in [0, 1, 86_399, 1_700_000_000, 4_102_444_800, -86_400] {
+            let fecha = epoch_a_fecha(n).unwrap();
+            assert_eq!(fecha_a_epoch(&fecha), Some(n), "fecha: {fecha}");
+        }
+    }
+
+    #[test]
+    fn una_fecha_rfc3339_se_lee_como_epoch() {
+        assert_eq!(fecha_a_epoch("2023-11-14T22:13:20Z"), Some(1_700_000_000));
+        // Con desfase: la misma instante, dos horas al este.
+        assert_eq!(
+            fecha_a_epoch("2023-11-15T00:13:20+02:00"),
+            Some(1_700_000_000)
+        );
+        // Sólo el día: medianoche UTC.
+        assert_eq!(fecha_a_epoch("1970-01-02"), Some(86_400));
+    }
+
+    #[test]
+    fn una_fecha_basura_no_da_epoch() {
+        assert_eq!(fecha_a_epoch("no es una fecha"), None);
+        assert_eq!(fecha_a_epoch("2023-13-45"), None);
+        assert_eq!(fecha_a_epoch(""), None);
+    }
+
+    #[test]
+    fn un_epoch_fuera_de_rango_no_da_fecha() {
+        assert_eq!(epoch_a_fecha(i64::MAX), None);
+        assert_eq!(epoch_a_fecha(i64::MIN), None);
+    }
+
+    #[test]
+    fn el_epoch_de_ahora_es_razonable() {
+        // Posterior a 2023-11-14: si devolviera 0 o un valor fijo, falla.
+        assert!(ahora_epoch() > 1_700_000_000);
+    }
+
+    #[test]
+    fn ts_por_el_despacho_cubre_ahora_epoch_y_fecha() {
+        let ahora = responder("ts").unwrap();
+        assert!(ahora.titulo.parse::<i64>().unwrap() > 1_700_000_000);
+
+        let fecha = responder("ts 1700000000").unwrap();
+        assert_eq!(fecha.titulo, "2023-11-14 22:13:20 UTC");
+        assert_eq!(fecha.id, "2023-11-14 22:13:20 UTC");
+
+        let epoch = responder("ts 2023-11-14T22:13:20Z").unwrap();
+        assert_eq!(epoch.titulo, "1700000000");
+        assert_eq!(epoch.id, "1700000000");
+
+        // Lo que se copia de una fila se puede pegar de vuelta.
+        let vuelta = responder("ts 2023-11-14 22:13:20 UTC").unwrap();
+        assert_eq!(vuelta.titulo, "1700000000");
+
+        let basura = responder("ts blah").unwrap();
+        assert_eq!(basura.subtitulo.as_deref(), Some("lanzador.tsInvalido"));
+    }
+
+    // --- JSON ---
+
+    #[test]
+    fn un_json_valido_da_compacto_en_una_linea_y_bonito_con_sangria() {
+        let (compacto, bonito) = json_procesar(r#"{ "a" : 1, "b": [true, null] }"#).unwrap();
+        assert_eq!(compacto, r#"{"a":1,"b":[true,null]}"#);
+        assert!(!compacto.contains('\n'));
+        assert!(bonito.contains('\n'));
+        assert!(bonito.contains("\n  \"a\": 1"), "sangría de dos: {bonito}");
+        assert_eq!(json_procesar(r#"{"a":1}"#).unwrap().0, r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn un_json_invalido_da_error() {
+        assert!(json_procesar("{bad").is_err());
+        assert!(json_procesar("").is_err());
+    }
+
+    #[test]
+    fn json_por_el_despacho_muestra_compacto_y_copia_el_bonito() {
+        let fila = responder(r#"json {"a":1}"#).unwrap();
+        assert_eq!(fila.titulo, r#"{"a":1}"#);
+        assert!(fila.id.contains('\n'));
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.jsonValido"));
+        assert!(responder("json").is_none());
+    }
+
+    #[test]
+    fn json_invalido_por_el_despacho_lleva_el_subtitulo_de_error() {
+        let fila = responder("json {bad").expect("contesta igual");
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.jsonInvalido"));
+        assert!(fila.subtitulo_dato.is_some(), "lleva el mensaje del parseo");
+        assert_eq!(fila.id, "{bad");
+    }
+
+    // --- Contraseñas ---
+
+    #[test]
+    fn la_password_tiene_el_largo_pedido() {
+        for n in [1, 4, 20, 64, 256] {
+            assert_eq!(generar_password(n, &Clases::todas()).chars().count(), n);
+        }
+    }
+
+    #[test]
+    fn la_password_usa_solo_las_clases_pedidas() {
+        let digitos = generar_password(100, &Clases::desde_spec("d"));
+        assert!(digitos.chars().all(|c| c.is_ascii_digit()), "{digitos}");
+
+        let letras = generar_password(100, &Clases::desde_spec("lu"));
+        assert!(letras.chars().all(|c| c.is_ascii_alphabetic()), "{letras}");
+        assert!(letras.chars().any(|c| c.is_ascii_lowercase()));
+        assert!(letras.chars().any(|c| c.is_ascii_uppercase()));
+
+        let simbolos = generar_password(100, &Clases::desde_spec("S"));
+        assert!(
+            simbolos.bytes().all(|b| SIMBOLOS.contains(&b)),
+            "{simbolos}"
+        );
+    }
+
+    #[test]
+    fn con_todas_las_clases_aparece_al_menos_una_de_cada_una() {
+        for _ in 0..200 {
+            let p = generar_password(4, &Clases::todas());
+            assert!(p.chars().any(|c| c.is_ascii_lowercase()), "{p}");
+            assert!(p.chars().any(|c| c.is_ascii_uppercase()), "{p}");
+            assert!(p.chars().any(|c| c.is_ascii_digit()), "{p}");
+            assert!(p.bytes().any(|b| SIMBOLOS.contains(&b)), "{p}");
+        }
+    }
+
+    #[test]
+    fn una_spec_vacia_o_sin_letras_validas_cae_a_las_cuatro_clases() {
+        assert_eq!(Clases::desde_spec(""), Clases::todas());
+        assert_eq!(Clases::desde_spec("xyz9"), Clases::todas());
+        let solo_digitos = Clases::desde_spec("d");
+        assert!(solo_digitos.digitos);
+        assert!(!solo_digitos.minusculas && !solo_digitos.mayusculas && !solo_digitos.simbolos);
+    }
+
+    #[test]
+    fn dos_passwords_seguidas_son_distintas() {
+        let c = Clases::todas();
+        assert_ne!(generar_password(32, &c), generar_password(32, &c));
+    }
+
+    #[test]
+    fn pass_por_el_despacho_usa_el_largo_de_fabrica_y_acota_los_extremos() {
+        assert_eq!(responder("pass").unwrap().titulo.chars().count(), 20);
+        assert_eq!(responder("pass 12").unwrap().titulo.chars().count(), 12);
+        assert_eq!(responder("pass 0").unwrap().titulo.chars().count(), 1);
+        assert_eq!(responder("pass 9999").unwrap().titulo.chars().count(), 256);
+        let digitos = responder("password 8 d").unwrap().titulo;
+        assert_eq!(digitos.chars().count(), 8);
+        assert!(digitos.chars().all(|c| c.is_ascii_digit()));
+        // Las clases pueden ir antes del largo.
+        assert!(responder("pass d 8")
+            .unwrap()
+            .titulo
+            .chars()
+            .all(|c| c.is_ascii_digit()));
+    }
+
+    // --- Despacho ---
+
+    #[test]
+    fn el_despacho_de_uuid_copia_el_valor_con_origen_calculo() {
+        let fila = responder("uuid").expect("uuid es un verbo");
+        assert_eq!(fila.origen, Origen::Calculo);
+        assert_eq!(fila.titulo, fila.id);
+        assert_eq!(fila.titulo.len(), 36);
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.copiar"));
+    }
+
+    #[test]
+    fn un_verbo_desconocido_no_contesta() {
+        assert!(responder("noexiste").is_none());
+        assert!(responder("noexiste abc").is_none());
+        assert!(responder("").is_none());
+    }
+
+    #[test]
+    fn el_verbo_no_distingue_mayusculas() {
+        assert!(responder("UUID").is_some());
+        assert_eq!(responder("SHA256 abc").unwrap().titulo, sha256_hex("abc"));
+    }
+}
