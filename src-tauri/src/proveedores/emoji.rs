@@ -54,12 +54,21 @@ fn emojis() -> &'static [Emoji] {
 }
 
 /// Lee el `.tsv` vendored: una entrada por línea, el carácter y sus nombres
-/// separados por tabulaciones. Las líneas en blanco y las que empiezan con `#`
-/// son comentarios del archivo generado.
+/// separados por tabulaciones.
+///
+/// Un comentario es una línea en blanco o una que empieza con `#` **y no tiene
+/// tabulación**: todas las del archivo generado son prosa sin tabulación. No
+/// alcanza con mirar el `#` inicial, porque el emoji de la tecla almohadilla
+/// (`#️⃣`) también empieza con `#` —y es una fila válida, con su tabulación—;
+/// descartarla la dejaba fuera del lanzador sin que nada avisara.
+fn es_comentario(linea: &str) -> bool {
+    linea.is_empty() || (linea.starts_with('#') && !linea.contains('\t'))
+}
+
 fn parsear() -> Vec<Emoji> {
     DATOS
         .lines()
-        .filter(|linea| !linea.is_empty() && !linea.starts_with('#'))
+        .filter(|linea| !es_comentario(linea))
         .filter_map(|linea| {
             let mut campos = linea.split('\t');
             let caracter = campos.next()?;
@@ -261,5 +270,59 @@ mod tests {
         // descuento a los sinónimos empatan y decidía el título.
         assert_eq!(caracteres("fuego").first(), Some(&"🔥".to_string()));
         assert_eq!(buscar("fuego", 1)[0].id, "🔥");
+    }
+
+    // Todos los ids de una búsqueda sin el tope de diez, para comprobar que el
+    // carácter está entre los resultados aunque no sea de los primeros.
+    fn todos(consulta: &str) -> Vec<String> {
+        buscar(consulta, 5000)
+            .into_iter()
+            .map(|fila| fila.id)
+            .collect()
+    }
+
+    #[test]
+    fn la_tecla_almohadilla_no_se_descarta_como_comentario() {
+        // El emoji `#️⃣` empieza con `#`: antes el parser lo tomaba por comentario
+        // y la fila desaparecía.
+        for consulta in ["keycap", "teclas"] {
+            assert!(
+                todos(consulta).contains(&"#️⃣".to_string()),
+                "«{consulta}» tendría que traer #️⃣"
+            );
+        }
+    }
+
+    #[test]
+    fn es_comentario_distingue_la_almohadilla_de_un_emoji() {
+        assert!(es_comentario(""));
+        assert!(es_comentario("# un comentario"));
+        assert!(!es_comentario("#️⃣\tTeclas: #\tkeycap"));
+    }
+
+    #[test]
+    fn las_variantes_de_tono_de_piel_se_buscan() {
+        assert!(todos("tono de piel claro").contains(&"👍🏻".to_string()));
+        assert!(todos("pulgar").contains(&"👍🏽".to_string()));
+    }
+
+    #[test]
+    fn los_alias_restaurados_se_encuentran() {
+        for (consulta, esperado) in [
+            ("enojado", "😡"),
+            ("sonrisa leve", "🙂"),
+            ("brillos", "✨"),
+            ("nervioso", "😅"),
+        ] {
+            assert!(
+                todos(consulta).contains(&esperado.to_string()),
+                "«{consulta}» tendría que traer {esperado}"
+            );
+        }
+    }
+
+    #[test]
+    fn el_guillemet_de_cierre_se_busca_por_su_nombre_en_ingles() {
+        assert!(todos("right guillemet").contains(&"»".to_string()));
     }
 }
