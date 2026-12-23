@@ -1,363 +1,98 @@
-//! Buscar un emoji por su nombre y copiarlo.
+//! Buscar un emoji o un símbolo por su nombre y copiarlo.
 //!
 //! Con `:` adelante, como se escriben en media internet. Es de las cosas que
 //! más se agradecen de un lanzador: el selector del escritorio no existe, y la
 //! alternativa es buscarlo en el navegador y copiarlo de ahí.
 //!
-//! La tabla está escrita a mano y no sacada del Unicode entero, que son más de
-//! tres mil. Los nombres oficiales están sólo en inglés —«smiling face with
-//! smiling eyes»— y nadie escribe eso: quien busca la cara feliz escribe
-//! «feliz», «sonrisa» o «smile». Esto es lo que se usa, con las dos lenguas.
+//! # De dónde salen los datos
+//!
+//! El set completo —todos los emoji, más símbolos y caracteres Alt-code— vive
+//! **vendored** en `datos/emojis.tsv`, que `scripts/genera-emojis.mjs` arma a
+//! partir de la base de datos de emojibase en español e inglés y lo incrusta
+//! acá con `include_str!`. El lanzador nunca descarga nada al correr: lee lo
+//! que ya viajó en el binario. El CI vuelve a correr el generador y falla si el
+//! archivo quedó desincronizado, así que no se edita a mano: se regenera.
+//!
+//! Los nombres oficiales de Unicode están sólo en inglés —«smiling face with
+//! smiling eyes»— y nadie escribe eso: cada entrada trae su etiqueta en
+//! español, la inglesa y las palabras clave de las dos lenguas, que es lo que
+//! se usa para buscar.
+
+use std::sync::OnceLock;
 
 use crate::catalogo::aplicacion::{Origen, Resultado};
 
 use super::puntaje_de_prefijo;
 
-/// Un emoji y con qué palabras se lo encuentra.
+/// Un emoji (o símbolo) y con qué palabras se lo encuentra.
 struct Emoji {
     /// El carácter, que es lo que se copia.
-    caracter: &'static str,
-    /// Cómo se llama. El primero es el que se muestra.
-    nombres: &'static [&'static str],
+    caracter: String,
+    /// Cómo se llama. El primero es el que se muestra; el resto son sinónimos.
+    nombres: Vec<String>,
 }
 
-const EMOJIS: &[Emoji] = &[
-    // Caras
-    Emoji {
-        caracter: "😀",
-        nombres: &["sonrisa", "feliz", "smile", "grin"],
-    },
-    Emoji {
-        caracter: "😂",
-        nombres: &["risa", "llorar de risa", "lol", "joy"],
-    },
-    Emoji {
-        caracter: "🙂",
-        nombres: &["sonrisa leve", "slight smile"],
-    },
-    Emoji {
-        caracter: "😉",
-        nombres: &["guiño", "wink"],
-    },
-    Emoji {
-        caracter: "😍",
-        nombres: &["enamorado", "corazones", "heart eyes"],
-    },
-    Emoji {
-        caracter: "😎",
-        nombres: &["lentes", "cool", "sunglasses"],
-    },
-    Emoji {
-        caracter: "🤔",
-        nombres: &["pensando", "duda", "thinking"],
-    },
-    Emoji {
-        caracter: "😐",
-        nombres: &["neutral", "sin expresion"],
-    },
-    Emoji {
-        caracter: "😴",
-        nombres: &["dormido", "sueño", "sleep"],
-    },
-    Emoji {
-        caracter: "😭",
-        nombres: &["llorando", "llanto", "cry"],
-    },
-    Emoji {
-        caracter: "😡",
-        nombres: &["enojado", "bronca", "angry"],
-    },
-    Emoji {
-        caracter: "🥳",
-        nombres: &["fiesta", "festejo", "party"],
-    },
-    Emoji {
-        caracter: "😅",
-        nombres: &["nervioso", "sweat smile"],
-    },
-    Emoji {
-        caracter: "🤡",
-        nombres: &["payaso", "clown"],
-    },
-    Emoji {
-        caracter: "💀",
-        nombres: &["calavera", "muerto", "skull"],
-    },
-    Emoji {
-        caracter: "👻",
-        nombres: &["fantasma", "ghost"],
-    },
-    Emoji {
-        caracter: "🤖",
-        nombres: &["robot", "bot"],
-    },
-    Emoji {
-        caracter: "👽",
-        nombres: &["alien", "extraterrestre"],
-    },
-    // Manos y gente
-    Emoji {
-        caracter: "👍",
-        nombres: &["pulgar arriba", "bien", "ok", "thumbs up"],
-    },
-    Emoji {
-        caracter: "👎",
-        nombres: &["pulgar abajo", "mal", "thumbs down"],
-    },
-    Emoji {
-        caracter: "👏",
-        nombres: &["aplauso", "aplausos", "clap"],
-    },
-    Emoji {
-        caracter: "🙏",
-        nombres: &["gracias", "por favor", "rezar", "pray"],
-    },
-    Emoji {
-        caracter: "🤝",
-        nombres: &["apreton de manos", "trato", "handshake"],
-    },
-    Emoji {
-        caracter: "💪",
-        nombres: &["fuerza", "musculo", "muscle"],
-    },
-    Emoji {
-        caracter: "👋",
-        nombres: &["hola", "saludo", "chau", "wave"],
-    },
-    Emoji {
-        caracter: "🫡",
-        nombres: &["saludo militar", "salute"],
-    },
-    Emoji {
-        caracter: "🤷",
-        nombres: &["que se yo", "encogerse", "shrug"],
-    },
-    // Corazones y símbolos
-    Emoji {
-        caracter: "❤️",
-        nombres: &["corazon", "amor", "heart"],
-    },
-    Emoji {
-        caracter: "💔",
-        nombres: &["corazon roto", "broken heart"],
-    },
-    Emoji {
-        caracter: "🔥",
-        nombres: &["fuego", "fire"],
-    },
-    Emoji {
-        caracter: "⭐",
-        nombres: &["estrella", "star"],
-    },
-    Emoji {
-        caracter: "✨",
-        nombres: &["brillos", "chispas", "sparkles"],
-    },
-    Emoji {
-        caracter: "⚡",
-        nombres: &["rayo", "electricidad", "zap"],
-    },
-    Emoji {
-        caracter: "💡",
-        nombres: &["idea", "lampara", "bulb"],
-    },
-    Emoji {
-        caracter: "✅",
-        nombres: &["listo", "hecho", "tilde", "check"],
-    },
-    Emoji {
-        caracter: "❌",
-        nombres: &["error", "cruz", "no", "cross"],
-    },
-    Emoji {
-        caracter: "⚠️",
-        nombres: &["advertencia", "cuidado", "warning"],
-    },
-    Emoji {
-        caracter: "🚀",
-        nombres: &["cohete", "lanzamiento", "rocket"],
-    },
-    Emoji {
-        caracter: "🎉",
-        nombres: &["festejo", "celebracion", "tada"],
-    },
-    Emoji {
-        caracter: "🐛",
-        nombres: &["bicho", "error", "bug"],
-    },
-    Emoji {
-        caracter: "🔒",
-        nombres: &["candado", "cerrado", "lock"],
-    },
-    Emoji {
-        caracter: "🔑",
-        nombres: &["llave", "clave", "key"],
-    },
-    Emoji {
-        caracter: "📌",
-        nombres: &["chinche", "fijar", "pin"],
-    },
-    Emoji {
-        caracter: "🔍",
-        nombres: &["lupa", "buscar", "search"],
-    },
-    Emoji {
-        caracter: "🗑️",
-        nombres: &["basura", "borrar", "trash"],
-    },
-    Emoji {
-        caracter: "📎",
-        nombres: &["clip", "adjunto", "paperclip"],
-    },
-    Emoji {
-        caracter: "✏️",
-        nombres: &["lapiz", "editar", "pencil"],
-    },
-    Emoji {
-        caracter: "📝",
-        nombres: &["nota", "escribir", "memo"],
-    },
-    Emoji {
-        caracter: "📅",
-        nombres: &["calendario", "fecha", "calendar"],
-    },
-    Emoji {
-        caracter: "⏰",
-        nombres: &["reloj", "alarma", "hora", "clock"],
-    },
-    Emoji {
-        caracter: "📧",
-        nombres: &["correo", "mail", "email"],
-    },
-    Emoji {
-        caracter: "💬",
-        nombres: &["mensaje", "chat", "globo"],
-    },
-    // Cosas
-    Emoji {
-        caracter: "☕",
-        nombres: &["cafe", "coffee"],
-    },
-    Emoji {
-        caracter: "🍺",
-        nombres: &["cerveza", "birra", "beer"],
-    },
-    Emoji {
-        caracter: "🍕",
-        nombres: &["pizza"],
-    },
-    Emoji {
-        caracter: "🎂",
-        nombres: &["torta", "cumpleaños", "cake"],
-    },
-    Emoji {
-        caracter: "🌙",
-        nombres: &["luna", "noche", "moon"],
-    },
-    Emoji {
-        caracter: "☀️",
-        nombres: &["sol", "dia", "sun"],
-    },
-    Emoji {
-        caracter: "🌧️",
-        nombres: &["lluvia", "rain"],
-    },
-    Emoji {
-        caracter: "🐧",
-        nombres: &["pinguino", "linux", "penguin"],
-    },
-    Emoji {
-        caracter: "🖥️",
-        nombres: &["computadora", "pantalla", "desktop"],
-    },
-    Emoji {
-        caracter: "💻",
-        nombres: &["notebook", "laptop"],
-    },
-    Emoji {
-        caracter: "📱",
-        nombres: &["telefono", "celular", "phone"],
-    },
-    Emoji {
-        caracter: "🎵",
-        nombres: &["musica", "nota musical", "music"],
-    },
-    Emoji {
-        caracter: "📷",
-        nombres: &["camara", "foto", "camera"],
-    },
-    Emoji {
-        caracter: "🏠",
-        nombres: &["casa", "hogar", "home"],
-    },
-    Emoji {
-        caracter: "🚗",
-        nombres: &["auto", "coche", "car"],
-    },
-    Emoji {
-        caracter: "✈️",
-        nombres: &["avion", "vuelo", "plane"],
-    },
-    // Flechas y signos que no son emoji pero se buscan igual
-    Emoji {
-        caracter: "→",
-        nombres: &["flecha derecha", "arrow right"],
-    },
-    Emoji {
-        caracter: "←",
-        nombres: &["flecha izquierda", "arrow left"],
-    },
-    Emoji {
-        caracter: "↑",
-        nombres: &["flecha arriba", "arrow up"],
-    },
-    Emoji {
-        caracter: "↓",
-        nombres: &["flecha abajo", "arrow down"],
-    },
-    Emoji {
-        caracter: "—",
-        nombres: &["raya", "guion largo", "em dash"],
-    },
-    Emoji {
-        caracter: "…",
-        nombres: &["puntos suspensivos", "ellipsis"],
-    },
-    Emoji {
-        caracter: "«",
-        nombres: &["comilla angular abre", "guillemet"],
-    },
-    Emoji {
-        caracter: "»",
-        nombres: &["comilla angular cierra"],
-    },
-    Emoji {
-        caracter: "°",
-        nombres: &["grado", "grados", "degree"],
-    },
-    Emoji {
-        caracter: "€",
-        nombres: &["euro"],
-    },
-    Emoji {
-        caracter: "±",
-        nombres: &["mas menos", "plus minus"],
-    },
-    Emoji {
-        caracter: "≠",
-        nombres: &["distinto", "no igual", "not equal"],
-    },
-    Emoji {
-        caracter: "✓",
-        nombres: &["tilde", "visto", "check mark"],
-    },
-];
+/// Los datos vendored, generados por `scripts/genera-emojis.mjs`.
+const DATOS: &str = include_str!("../../datos/emojis.tsv");
 
-/// Los emojis que coinciden con lo escrito.
+/// Cuánto pesa un sinónimo frente al nombre que se muestra.
+///
+/// Con el set completo hay miles de entradas y muchas comparten una palabra
+/// clave: «fuego» es la etiqueta de 🔥 y, a la vez, una palabra clave de ❤️‍🔥.
+/// Las dos darían 100 y el desempate por título decidiría —mal— cuál va
+/// primero. Descontar apenas los sinónimos hace que una coincidencia con el
+/// nombre que se muestra le gane siempre a la misma coincidencia escondida en
+/// una palabra clave, sin por eso dejar afuera lo que sólo coincide por
+/// sinónimo: «fire» para 🔥 sigue puntuando alto.
+const SINONIMO: f64 = 0.9;
+
+/// La tabla parseada una sola vez. El daemon vive mucho; el costo de parsear
+/// los datos vendored se paga en la primera búsqueda y no se vuelve a pagar.
+fn emojis() -> &'static [Emoji] {
+    static TABLA: OnceLock<Vec<Emoji>> = OnceLock::new();
+    TABLA.get_or_init(parsear).as_slice()
+}
+
+/// Lee el `.tsv` vendored: una entrada por línea, el carácter y sus nombres
+/// separados por tabulaciones.
+///
+/// Un comentario es una línea en blanco o una que empieza con `#` **y no tiene
+/// tabulación**: todas las del archivo generado son prosa sin tabulación. No
+/// alcanza con mirar el `#` inicial, porque el emoji de la tecla almohadilla
+/// (`#️⃣`) también empieza con `#` —y es una fila válida, con su tabulación—;
+/// descartarla la dejaba fuera del lanzador sin que nada avisara.
+fn es_comentario(linea: &str) -> bool {
+    linea.is_empty() || (linea.starts_with('#') && !linea.contains('\t'))
+}
+
+fn parsear() -> Vec<Emoji> {
+    DATOS
+        .lines()
+        .filter(|linea| !es_comentario(linea))
+        .filter_map(|linea| {
+            let mut campos = linea.split('\t');
+            let caracter = campos.next()?;
+            if caracter.is_empty() {
+                return None;
+            }
+            let nombres: Vec<String> = campos
+                .filter(|nombre| !nombre.is_empty())
+                .map(str::to_string)
+                .collect();
+            // Sin nombre no se puede ni mostrar ni buscar: la fila no sirve.
+            (!nombres.is_empty()).then(|| Emoji {
+                caracter: caracter.to_string(),
+                nombres,
+            })
+        })
+        .collect()
+}
+
+/// Los emojis y símbolos que coinciden con lo escrito.
 pub fn buscar(consulta: &str, limite: usize) -> Vec<Resultado> {
     let consulta = consulta.trim();
 
-    let mut filas: Vec<(f64, Resultado)> = EMOJIS
+    let mut filas: Vec<(f64, Resultado)> = emojis()
         .iter()
         .filter_map(|emoji| {
             // Sin consulta se muestran todos: abrir `:` y ver qué hay es una
@@ -368,7 +103,17 @@ pub fn buscar(consulta: &str, limite: usize) -> Vec<Resultado> {
                 emoji
                     .nombres
                     .iter()
-                    .map(|nombre| crate::catalogo::puntaje::puntaje(consulta, nombre))
+                    .enumerate()
+                    .map(|(posicion, nombre)| {
+                        let base = crate::catalogo::puntaje::puntaje(consulta, nombre);
+                        // El nombre que se muestra pesa entero; los sinónimos,
+                        // apenas menos, para no empatar con él (ver `SINONIMO`).
+                        if posicion == 0 {
+                            base
+                        } else {
+                            base * SINONIMO
+                        }
+                    })
                     .fold(0.0_f64, f64::max)
             };
 
@@ -377,7 +122,7 @@ pub fn buscar(consulta: &str, limite: usize) -> Vec<Resultado> {
                     puntaje,
                     Resultado {
                         // Lo que se copia.
-                        id: emoji.caracter.to_string(),
+                        id: emoji.caracter.clone(),
                         accion: None,
                         titulo: format!("{}  {}", emoji.caracter, emoji.nombres[0]),
                         subtitulo: Some("lanzador.copiar".to_string()),
@@ -476,5 +221,108 @@ mod tests {
     #[test]
     fn el_limite_se_respeta() {
         assert!(buscar("a", 3).len() <= 3);
+    }
+
+    #[test]
+    fn el_set_completo_encuentra_un_emoji_fuera_del_set_curado_en_español() {
+        assert_eq!(caracteres("unicornio").first(), Some(&"🦄".to_string()));
+        assert_eq!(caracteres("aguacate").first(), Some(&"🥑".to_string()));
+    }
+
+    #[test]
+    fn el_set_completo_encuentra_un_emoji_fuera_del_set_curado_en_ingles() {
+        assert_eq!(caracteres("unicorn").first(), Some(&"🦄".to_string()));
+        assert_eq!(caracteres("avocado").first(), Some(&"🥑".to_string()));
+    }
+
+    #[test]
+    fn las_banderas_se_buscan_por_el_nombre_del_pais() {
+        let fila = buscar("argentina", 1).pop().expect("hay una bandera");
+        assert_eq!(fila.id, "🇦🇷");
+        assert!(fila.titulo.contains("Bandera: Argentina"));
+    }
+
+    #[test]
+    fn los_simbolos_nuevos_se_buscan_en_los_dos_idiomas() {
+        assert_eq!(caracteres("infinito").first(), Some(&"∞".to_string()));
+        assert_eq!(caracteres("infinity").first(), Some(&"∞".to_string()));
+        assert!(caracteres("bitcoin").contains(&"₿".to_string()));
+    }
+
+    #[test]
+    fn las_flechas_y_los_trazos_de_caja_estan_en_el_set() {
+        assert!(caracteres("flecha doble").contains(&"↔".to_string()));
+        assert!(caracteres("box horizontal").contains(&"─".to_string()));
+    }
+
+    #[test]
+    fn el_resultado_copia_el_caracter_tal_cual_y_se_marca_como_emoji() {
+        let fila = buscar("unicornio", 1).pop().expect("hay uno");
+        assert_eq!(fila.id, "🦄");
+        assert_eq!(fila.origen, Origen::Emoji);
+        assert_eq!(fila.subtitulo, Some("lanzador.copiar".to_string()));
+        assert_eq!(fila.icono, None);
+    }
+
+    #[test]
+    fn el_nombre_que_se_muestra_desempata_a_favor_sobre_una_palabra_clave() {
+        // «fuego» es el nombre de 🔥 y sólo una palabra clave de ❤️‍🔥: sin el
+        // descuento a los sinónimos empatan y decidía el título.
+        assert_eq!(caracteres("fuego").first(), Some(&"🔥".to_string()));
+        assert_eq!(buscar("fuego", 1)[0].id, "🔥");
+    }
+
+    // Todos los ids de una búsqueda sin el tope de diez, para comprobar que el
+    // carácter está entre los resultados aunque no sea de los primeros.
+    fn todos(consulta: &str) -> Vec<String> {
+        buscar(consulta, 5000)
+            .into_iter()
+            .map(|fila| fila.id)
+            .collect()
+    }
+
+    #[test]
+    fn la_tecla_almohadilla_no_se_descarta_como_comentario() {
+        // El emoji `#️⃣` empieza con `#`: antes el parser lo tomaba por comentario
+        // y la fila desaparecía.
+        for consulta in ["keycap", "teclas"] {
+            assert!(
+                todos(consulta).contains(&"#️⃣".to_string()),
+                "«{consulta}» tendría que traer #️⃣"
+            );
+        }
+    }
+
+    #[test]
+    fn es_comentario_distingue_la_almohadilla_de_un_emoji() {
+        assert!(es_comentario(""));
+        assert!(es_comentario("# un comentario"));
+        assert!(!es_comentario("#️⃣\tTeclas: #\tkeycap"));
+    }
+
+    #[test]
+    fn las_variantes_de_tono_de_piel_se_buscan() {
+        assert!(todos("tono de piel claro").contains(&"👍🏻".to_string()));
+        assert!(todos("pulgar").contains(&"👍🏽".to_string()));
+    }
+
+    #[test]
+    fn los_alias_restaurados_se_encuentran() {
+        for (consulta, esperado) in [
+            ("enojado", "😡"),
+            ("sonrisa leve", "🙂"),
+            ("brillos", "✨"),
+            ("nervioso", "😅"),
+        ] {
+            assert!(
+                todos(consulta).contains(&esperado.to_string()),
+                "«{consulta}» tendría que traer {esperado}"
+            );
+        }
+    }
+
+    #[test]
+    fn el_guillemet_de_cierre_se_busca_por_su_nombre_en_ingles() {
+        assert!(todos("right guillemet").contains(&"»".to_string()));
     }
 }

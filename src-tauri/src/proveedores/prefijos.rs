@@ -285,7 +285,7 @@ const RESERVADOS: [char; 1] = [super::calculo::FORZAR];
 /// Si dos prefijos chocan: sin distinguir mayúsculas ASCII, uno es prefijo del
 /// otro.
 fn chocan(a: char, b: char) -> bool {
-    a.to_ascii_lowercase() == b.to_ascii_lowercase()
+    a.eq_ignore_ascii_case(&b)
 }
 
 /// Por qué una configuración de prefijos no se pudo usar.
