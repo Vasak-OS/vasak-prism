@@ -7,7 +7,7 @@ ventana:
   cerrar: Close
 lanzador:
   escribi: Type to search
-  prefijos: "f files · w windows · a apps · > command · ? web · : emoji · ! processes · ; snippets"
+  prefijos: "{0} files · {1} windows · {2} apps · {3} command · {4} web · {5} emoji · {6} processes · {7} snippets"
   copiar: Enter copies the result
   copiarDato: "{0} · Enter copies"
   jsonValido: Valid JSON · Enter copies formatted
