@@ -592,6 +592,77 @@ mod tests {
         assert_eq!(fila.id, "***");
     }
 
+    // --- URL ---
+
+    #[test]
+    fn url_encode_codifica_reservados_y_deja_los_no_reservados() {
+        assert_eq!(url_encode("hola mundo"), "hola%20mundo");
+        assert_eq!(url_encode("a/b"), "a%2Fb");
+        assert_eq!(url_encode("a&b=c?d"), "a%26b%3Dc%3Fd");
+        assert_eq!(url_encode("-._~"), "-._~");
+        assert_eq!(url_encode("AZaz09"), "AZaz09");
+        assert_eq!(url_encode("año"), "a%C3%B1o");
+    }
+
+    #[test]
+    fn url_ida_y_vuelta_conserva_el_texto() {
+        for texto in [
+            "hola mundo",
+            "canción ñandú",
+            "a/b?c=d&e=f#g",
+            "100% seguro + más",
+            "日本語 🦀",
+            "-._~",
+        ] {
+            assert_eq!(url_decode(&url_encode(texto)), Ok(texto.to_string()));
+        }
+    }
+
+    #[test]
+    fn url_decode_de_bytes_que_no_son_utf8_da_error() {
+        assert!(url_decode("%FF").is_err());
+        assert!(url_decode("%ff").is_err());
+    }
+
+    #[test]
+    fn url_decode_deja_pasar_literal_un_porcentaje_mal_formado() {
+        assert_eq!(url_decode("%zz"), Ok("%zz".to_string()));
+        assert_eq!(url_decode("100%"), Ok("100%".to_string()));
+    }
+
+    #[test]
+    fn el_despacho_de_url_codifica_y_urld_decodifica() {
+        assert_eq!(responder("url hola mundo").unwrap().titulo, "hola%20mundo");
+        assert_eq!(
+            responder("urlencode hola mundo").unwrap().titulo,
+            "hola%20mundo"
+        );
+        assert_eq!(responder("urld hola%20mundo").unwrap().titulo, "hola mundo");
+        assert_eq!(
+            responder("urldecode hola%20mundo").unwrap().titulo,
+            "hola mundo"
+        );
+        let ida = responder("url canción ñ").unwrap().titulo;
+        assert_eq!(
+            responder(&format!("urld {ida}")).unwrap().titulo,
+            "canción ñ"
+        );
+    }
+
+    #[test]
+    fn url_sin_argumento_no_contesta() {
+        assert!(responder("url").is_none());
+        assert!(responder("urlencode").is_none());
+    }
+
+    #[test]
+    fn un_urld_con_bytes_invalidos_marca_la_fila_invalida_y_copia_lo_escrito() {
+        let fila = responder("urld %FF").expect("urld siempre contesta");
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.urlInvalido"));
+        assert_eq!(fila.id, "%FF");
+        assert_eq!(fila.titulo, "%FF");
+    }
+
     // --- UUID ---
 
     #[test]
@@ -772,7 +843,11 @@ mod tests {
     fn pass_por_el_despacho_usa_el_largo_de_fabrica_y_acota_los_extremos() {
         assert_eq!(responder("pass").unwrap().titulo.chars().count(), 20);
         assert_eq!(responder("pass 12").unwrap().titulo.chars().count(), 12);
-        assert_eq!(responder("pass 0").unwrap().titulo.chars().count(), 1);
+        // 0 se acota a 1, que no alcanza para las cuatro clases por defecto: la
+        // fila es de error (`passwordCorto`), no una contraseña incompleta.
+        let cero = responder("pass 0").unwrap();
+        assert_eq!(cero.subtitulo.as_deref(), Some("lanzador.passwordCorto"));
+        assert_eq!(cero.titulo, "1");
         assert_eq!(responder("pass 9999").unwrap().titulo.chars().count(), 256);
         let digitos = responder("password 8 d").unwrap().titulo;
         assert_eq!(digitos.chars().count(), 8);
@@ -783,6 +858,29 @@ mod tests {
             .titulo
             .chars()
             .all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn una_password_mas_corta_que_las_clases_pedidas_se_rechaza() {
+        let fila = responder("pass 2 luds").unwrap();
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.passwordCorto"));
+        assert_eq!(fila.subtitulo_dato, Some("4".to_string()));
+    }
+
+    #[test]
+    fn una_password_justa_para_las_clases_pedidas_es_valida() {
+        let fila = responder("pass 4 luds").unwrap();
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.copiar"));
+        assert_eq!(fila.titulo.chars().count(), 4);
+        assert!(fila.titulo.chars().any(|c| c.is_ascii_lowercase()));
+        assert!(fila.titulo.chars().any(|c| c.is_ascii_uppercase()));
+        assert!(fila.titulo.chars().any(|c| c.is_ascii_digit()));
+        assert!(fila.titulo.chars().any(|c| !c.is_ascii_alphanumeric()));
+
+        let uno = responder("pass 1 d").unwrap();
+        assert_eq!(uno.subtitulo.as_deref(), Some("lanzador.copiar"));
+        assert_eq!(uno.titulo.chars().count(), 1);
+        assert!(uno.titulo.chars().all(|c| c.is_ascii_digit()));
     }
 
     // --- Despacho ---
