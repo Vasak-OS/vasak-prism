@@ -57,3 +57,24 @@ jobs:
         libsqlite3-dev
         lld
         build-essential
+
+  # Los datos del proveedor de emoji y símbolos (`src-tauri/datos/emojis.tsv`)
+  # son generados, no escritos a mano: `scripts/genera-emojis.mjs` los arma
+  # desde la base de datos de emojibase. Este trabajo los vuelve a generar y
+  # corta si el archivo commiteado quedó desincronizado —por una subida de
+  # `emojibase-data`, un cambio en el generador o una edición a mano—. Así el
+  # set «generado en CI» del issue #80 no se queda viejo sin que nadie avise.
+  emoji_datos:
+    name: datos de emoji al día
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      # Sólo la dependencia de desarrollo `emojibase-data` hace falta para
+      # generar; con el candado fijo la generación es reproducible.
+      - run: bun install --frozen-lockfile
+      - run: bun scripts/genera-emojis.mjs
+      - name: el .tsv vendored no quedó desincronizado
+        run: git diff --exit-code src-tauri/datos/emojis.tsv
