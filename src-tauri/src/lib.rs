@@ -157,6 +157,7 @@ pub fn run(mostrar_al_arrancar: bool) {
             comandos::abrir,
             comandos::ejecutar,
             comandos::abrir_configuracion,
+            comandos::ejecutar_accion_sistema,
             comandos::presentar_ventana,
             comandos::matar_proceso,
             comandos::esconder,

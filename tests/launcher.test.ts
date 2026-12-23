@@ -61,6 +61,7 @@ function fromProvider(
 		| 'configuracion'
 		| 'ventana'
 		| 'archivo'
+		| 'sistema'
 		| 'proceso',
 	id: string
 ) {
@@ -413,6 +414,12 @@ describe('el teclado', () => {
 				comando: 'abrir',
 				key: 'destino',
 				expected: '/home/pato/notas.md',
+			},
+			{
+				row: fromProvider('sistema', 'apagar'),
+				comando: 'ejecutar_accion_sistema',
+				key: 'accion',
+				expected: 'apagar',
 			},
 		];
 

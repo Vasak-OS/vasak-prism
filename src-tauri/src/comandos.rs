@@ -279,6 +279,14 @@ pub fn buscar(estado: State<'_, Estado>, consulta: String, limite: Option<usize>
             &estado.idioma,
             limite,
         ));
+        // Las acciones de sistema curadas —energía y sesión—: aparecen por su
+        // nombre, sin prefijo, como una aplicación. Acotando no van: quien
+        // escribió `f ` pidió archivos.
+        filas.extend(crate::proveedores::sistema::buscar(
+            &estado.idioma,
+            &consulta,
+            limite,
+        ));
     }
 
     // Los recientes se leen del archivo donde el escritorio ya los anota, así
@@ -378,6 +386,19 @@ pub fn presentar_ventana(id: String) -> Result<(), String> {
 /// no es un número no cierra nada, y conviene que el error lo diga en vez de
 /// que la conversión falle muda. El resto —permisos, que ya no exista— lo
 /// cuenta `procesos::matar` con el errno (decisión 2 del taller: nunca roto).
+/// Lleva a cabo una acción de sistema curada —bloquear, cerrar sesión,
+/// suspender, hibernar, reiniciar, apagar, vaciar la papelera—.
+///
+/// El identificador llega como texto —es el `id` de la fila— y lo valida el
+/// proveedor contra su lista cerrada antes de tocar nada: uno que no sea una de
+/// las siete acciones no ejecuta nada, igual que un PID que no es número no
+/// cierra ningún proceso. La energía y el bloqueo van por logind (polkit
+/// decide); el cierre de sesión por `uwsm`; la papelera, en el disco.
+#[tauri::command]
+pub fn ejecutar_accion_sistema(accion: String) -> Result<(), String> {
+    crate::proveedores::sistema::ejecutar(&accion)
+}
+
 #[tauri::command]
 pub fn matar_proceso(pid: String) -> Result<(), String> {
     let pid = pid

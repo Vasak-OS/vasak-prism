@@ -17,6 +17,8 @@ export type Origen =
 	| 'configuracion'
 	| 'ventana'
 	| 'archivo'
+	/** Una acción de sistema curada —energía o sesión—, que se lleva a cabo al elegirla. */
+	| 'sistema'
 	/** Un proceso del sistema, que se cierra al elegirlo. */
 	| 'proceso'
 	/** Un fragmento de texto ya expandido, que se copia al elegirlo. */
@@ -106,6 +108,10 @@ export function elegir(resultado: Resultado): Promise<void> {
 			// El nombre del comando va tal cual lo declara Rust: Tauri convierte
 			// los **argumentos** de camelCase a snake_case, pero no el nombre.
 			return invoke<void>('abrir_configuracion', { seccion: resultado.id });
+		case 'sistema':
+			// El `id` es el identificador de la acción —«apagar», «bloquear»—; el
+			// backend lo valida contra su lista cerrada antes de ejecutar nada.
+			return invoke<void>('ejecutar_accion_sistema', { accion: resultado.id });
 		default:
 			return invoke<void>('lanzar', { id: resultado.id, accion: resultado.accion });
 	}

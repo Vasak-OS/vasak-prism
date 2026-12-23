@@ -52,6 +52,7 @@ pub mod prefijos;
 pub mod procesos;
 pub mod recientes;
 pub mod shell;
+pub mod sistema;
 pub mod snippets;
 pub mod unidades;
 pub mod ventanas;

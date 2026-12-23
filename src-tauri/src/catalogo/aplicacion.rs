@@ -103,6 +103,9 @@ pub enum Origen {
     Reciente,
     /// Una sección de la configuración, que se abre ahí y no en la portada.
     Configuracion,
+    /// Una acción de sistema curada —energía o sesión—, que se lleva a cabo por
+    /// logind o vaciando la papelera del usuario.
+    Sistema,
     /// Una ventana abierta, que se trae al frente.
     Ventana,
     /// Un archivo del índice, que se abre con lo que corresponda.
