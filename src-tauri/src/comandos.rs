@@ -821,6 +821,47 @@ mod tests {
         filas.iter().map(|f| f.resultado.id.as_str()).collect()
     }
 
+    /// Una acción de sistema (apagar, reiniciar…) es destructiva: nunca debe
+    /// quedar arriba de una aplicación que coincide igual o mejor. El proveedor
+    /// de sistema la pesa en 0,85, así que con «apag» su prefijo vale 76,5 y la
+    /// aplicación por palabra (80) le gana; con el nombre exacto la acción vale
+    /// 85 y la aplicación 100. Los títulos están elegidos para que, en un
+    /// empate, ganara la acción por orden alfabético: lo que decide es el
+    /// puntaje. Subir el peso de la acción por encima del de la aplicación
+    /// rompe esta prueba.
+    #[test]
+    fn una_accion_de_sistema_no_queda_arriba_de_una_aplicacion_que_coincide_igual_o_mejor() {
+        let accion = |titulo: &str, puntaje: f64| {
+            let mut f = fila("sistema:apagar", None, titulo, puntaje);
+            f.origen = crate::catalogo::aplicacion::Origen::Sistema;
+            f
+        };
+
+        // Prefijo de la acción (76,5) contra coincidencia por palabra de la app (80).
+        let salida = rankear(
+            vec![
+                accion("Apagar", 76.5),
+                fila("apagado.desktop", None, "Programar apagado", 80.0),
+            ],
+            None,
+            &HashSet::new(),
+            10,
+        );
+        assert_eq!(ids(&salida), ["apagado.desktop", "sistema:apagar"]);
+
+        // Nombre exacto de la acción (85) contra nombre exacto de la app (100).
+        let salida = rankear(
+            vec![
+                accion("Apagar", 85.0),
+                fila("apagar.desktop", None, "Zapagar", 100.0),
+            ],
+            None,
+            &HashSet::new(),
+            10,
+        );
+        assert_eq!(ids(&salida), ["apagar.desktop", "sistema:apagar"]);
+    }
+
     #[test]
     fn lo_fijado_va_primero_aunque_su_texto_coincida_menos() {
         let filas = vec![
