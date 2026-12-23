@@ -28,10 +28,16 @@ use crate::catalogo::puntaje;
 
 /// Cuánto vale una acción frente a una aplicación.
 ///
-/// Igual que la configuración: un poco menos, porque quien escribe el nombre de
-/// una aplicación que se llama así quiere la aplicación. Pero lo suficiente como
-/// para ganarle a una coincidencia parcial.
-const PESO: f64 = 0.9;
+/// Menos que una aplicación, y a propósito por **debajo** de lo que la
+/// configuración se permite (0,9): varias de estas acciones son destructivas
+/// —«apagar», «reiniciar»— y están preseleccionadas en la fila 0, así que un
+/// empate con una aplicación que se llama parecido («Apagar pantalla») no puede
+/// dejar la acción arriba y apagar el equipo con un Enter. Con 0,85 el nombre
+/// exacto de una acción puntúa 85 y su prefijo 76,5: le gana a una coincidencia
+/// floja de aplicación, pero pierde contra el nombre de una aplicación que
+/// coincide igual de bien. Es el objetivo del issue: las acciones puntúan por
+/// debajo de las aplicaciones.
+const PESO: f64 = 0.85;
 
 /// Cuánto vale encontrarla por una palabra y no por su nombre.
 ///
@@ -327,16 +333,20 @@ fn logind_sesion(metodo: &str) -> Result<(), String> {
 /// Cierra la sesión por el camino de siempre en VasakOS.
 ///
 /// `uwsm stop` baja `graphical-session.target` y sus demonios en orden, igual
-/// que `vasak-desktop`. Sin esperar: `uwsm` se lleva la sesión —y este proceso—
-/// él mismo. Si `uwsm` no está (p. ej. en desarrollo), se termina la sesión del
-/// usuario por logind.
+/// que `vasak-desktop`. Se **espera** su resultado —esto corre en un hilo de
+/// bloqueo (ver `comandos::ejecutar_accion_sistema`), no en el de la interfaz—:
+/// si `uwsm` existe pero termina mal, no sirvió, y entonces se recae en logind
+/// en vez de dar por cerrada una sesión que sigue abierta. Si `uwsm` logra
+/// cerrar, lo normal es que se lleve este proceso antes de que `status()`
+/// vuelva, y da igual. Si `uwsm` no está (p. ej. en desarrollo), también se
+/// recae en logind.
 fn cerrar_sesion() -> Result<(), String> {
-    if std::process::Command::new("uwsm")
-        .arg("stop")
-        .spawn()
-        .is_ok()
-    {
-        return Ok(());
+    match std::process::Command::new("uwsm").arg("stop").status() {
+        Ok(estado) if estado.success() => return Ok(()),
+        // `uwsm` está pero falló: no cerró; se intenta logind.
+        Ok(_) => {}
+        // `uwsm` no está o no se pudo lanzar: se intenta logind.
+        Err(_) => {}
     }
 
     let conexion = bus_sistema()?;
@@ -365,40 +375,150 @@ fn vaciar_papelera() -> Result<(), String> {
     }
 }
 
-/// Vacía una papelera: borra lo que haya adentro de `files/` e `info/` y nada
-/// más. Nunca se toca algo fuera de esos dos directorios de la papelera del
-/// usuario. Si la papelera —o uno de los dos— no existe, no hay nada que vaciar.
+/// Qué es una ruta, mirándola **sin seguir enlaces**.
+///
+/// La diferencia entre `Directorio` y `Enlace` es la que cuida que vaciar la
+/// papelera no se escape: si `Trash`, `files` o `info` fueran un enlace a otro
+/// árbol, recorrerlos borraría ese otro árbol. Un enlace nunca se atraviesa.
+enum Clase {
+    Directorio,
+    Enlace,
+    NoExiste,
+    Otro,
+    Error(std::io::Error),
+}
+
+fn clase(ruta: &Path) -> Clase {
+    match std::fs::symlink_metadata(ruta) {
+        Ok(meta) if meta.file_type().is_symlink() => Clase::Enlace,
+        Ok(meta) if meta.is_dir() => Clase::Directorio,
+        Ok(_) => Clase::Otro,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Clase::NoExiste,
+        Err(e) => Clase::Error(e),
+    }
+}
+
+/// Vacía una papelera: borra lo que haya adentro de `files/` y su metadata en
+/// `info/`, y nada más. Nunca se toca algo fuera de esos dos directorios de la
+/// papelera del usuario, ni se atraviesa un enlace en la raíz o en ellos.
+///
+/// Un error no se traga: una papelera que no se pudo leer, o un elemento que no
+/// se pudo borrar, se junta y se informa al final. Lo único que se ignora es que
+/// algo no exista —una papelera vacía o a medio armar no es un error—.
 ///
 /// Suelta —recibe la ruta— para poder comprobarla contra una papelera de prueba
 /// sin apagar nada: es lo único de este módulo que escribe en el disco.
 pub fn vaciar_papelera_en(trash: &Path) -> Result<(), String> {
-    let mut primer_error: Option<String> = None;
+    let mut errores: Vec<String> = Vec::new();
 
-    for sub in ["files", "info"] {
-        let dir = trash.join(sub);
-        let Ok(entradas) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-
-        for entrada in entradas.flatten() {
-            let ruta = entrada.path();
-            // `symlink_metadata` no sigue el enlace: un enlace simbólico adentro
-            // de la papelera se borra como enlace, nunca su destino, así que
-            // vaciar la papelera no puede alcanzar nada afuera de ella.
-            let quitada = match std::fs::symlink_metadata(&ruta) {
-                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&ruta),
-                Ok(_) => std::fs::remove_file(&ruta),
-                Err(e) => Err(e),
-            };
-            if let Err(e) = quitada {
-                primer_error.get_or_insert_with(|| format!("{}: {e}", ruta.display()));
-            }
+    // La raíz: si es un enlace no se vacía, porque hacerlo podría alcanzar otro
+    // árbol. Si no existe, no hay nada que vaciar.
+    match clase(trash) {
+        Clase::NoExiste => return Ok(()),
+        Clase::Enlace => {
+            return Err(format!(
+                "la papelera {} es un enlace; no se vacía por seguridad",
+                trash.display()
+            ))
         }
+        Clase::Error(e) => {
+            return Err(format!(
+                "no se pudo leer la papelera {}: {e}",
+                trash.display()
+            ))
+        }
+        Clase::Directorio | Clase::Otro => {}
     }
 
-    match primer_error {
-        Some(e) => Err(format!("no se pudo vaciar del todo la papelera: {e}")),
-        None => Ok(()),
+    let files = trash.join("files");
+    let info = trash.join("info");
+
+    // `info/` tiene que ser un directorio de verdad para borrar la metadata; un
+    // enlace no se toca. Que no exista es normal (una papelera puede no traerla).
+    let info_real = match clase(&info) {
+        Clase::Directorio => true,
+        Clase::NoExiste | Clase::Otro => false,
+        Clase::Enlace => {
+            errores.push(format!(
+                "{} es un enlace; no se vacía por seguridad",
+                info.display()
+            ));
+            false
+        }
+        Clase::Error(e) => {
+            errores.push(format!("no se pudo leer {}: {e}", info.display()));
+            false
+        }
+    };
+
+    // `files/` igual: sólo un directorio real se recorre.
+    match clase(&files) {
+        Clase::Directorio => match std::fs::read_dir(&files) {
+            Ok(entradas) => {
+                for entrada in entradas {
+                    match entrada {
+                        Ok(entrada) => {
+                            vaciar_un_elemento(&entrada.path(), &info, info_real, &mut errores)
+                        }
+                        Err(e) => {
+                            errores.push(format!("no se pudo listar {}: {e}", files.display()))
+                        }
+                    }
+                }
+            }
+            Err(e) => errores.push(format!("no se pudo leer {}: {e}", files.display())),
+        },
+        Clase::NoExiste | Clase::Otro => {}
+        Clase::Enlace => errores.push(format!(
+            "{} es un enlace; no se vacía por seguridad",
+            files.display()
+        )),
+        Clase::Error(e) => errores.push(format!("no se pudo leer {}: {e}", files.display())),
+    }
+
+    if errores.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "no se pudo vaciar del todo la papelera: {}",
+            errores.join("; ")
+        ))
+    }
+}
+
+/// Borra un elemento de `files/` y, **sólo si se pudo**, su `.trashinfo` en
+/// `info/`. Si el contenido no se pudo borrar, la metadata queda: es lo que
+/// permite restaurarlo, y borrarla lo volvería contenido huérfano.
+fn vaciar_un_elemento(ruta: &Path, info: &Path, info_real: bool, errores: &mut Vec<String>) {
+    // `symlink_metadata` no sigue el enlace: un enlace guardado adentro de la
+    // papelera se borra como enlace, nunca su destino.
+    let quitado = match std::fs::symlink_metadata(ruta) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(ruta),
+        Ok(_) => std::fs::remove_file(ruta),
+        Err(e) => Err(e),
+    };
+
+    if let Err(e) = quitado {
+        errores.push(format!("{}: {e}", ruta.display()));
+        return;
+    }
+
+    // Recién ahora la metadata, y sólo si `info/` es un directorio real.
+    if !info_real {
+        return;
+    }
+    let Some(nombre) = ruta.file_name() else {
+        return;
+    };
+    let mut archivo = nombre.to_os_string();
+    archivo.push(".trashinfo");
+    let meta = info.join(archivo);
+
+    if let Err(e) = std::fs::remove_file(&meta) {
+        // Que no exista es normal: no toda entrada trae su `.trashinfo`.
+        if e.kind() != std::io::ErrorKind::NotFound {
+            errores.push(format!("{}: {e}", meta.display()));
+        }
     }
 }
 
@@ -592,6 +712,7 @@ mod tests {
         fs::write(trash.join("files/a.txt"), "a").unwrap();
         fs::write(trash.join("files/carpeta/hondo/b.txt"), "b").unwrap();
         fs::write(trash.join("info/a.txt.trashinfo"), "i").unwrap();
+        fs::write(trash.join("info/carpeta.trashinfo"), "i").unwrap();
         trash
     }
 
@@ -659,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn si_falta_un_subdirectorio_se_vacia_el_otro() {
+    fn si_falta_info_se_vacia_files_igual() {
         let raiz = tmp("medio");
         let trash = raiz.join("Trash");
         fs::create_dir_all(trash.join("files")).unwrap();
@@ -668,5 +789,127 @@ mod tests {
         assert_eq!(cuenta(&trash.join("files")), 0);
         assert!(!trash.join("info").exists());
         let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn la_metadata_se_borra_emparejada_por_nombre() {
+        let raiz = tmp("pareja");
+        let trash = raiz.join("Trash");
+        fs::create_dir_all(trash.join("files")).unwrap();
+        fs::create_dir_all(trash.join("info")).unwrap();
+        fs::write(trash.join("files/a"), "a").unwrap();
+        fs::write(trash.join("info/a.trashinfo"), "i").unwrap();
+        // Metadata huérfana: no corresponde a nada de files/, no se vacía por su cuenta.
+        fs::write(trash.join("info/huerfano.trashinfo"), "i").unwrap();
+
+        assert_eq!(vaciar_papelera_en(&trash), Ok(()));
+
+        assert_eq!(cuenta(&trash.join("files")), 0);
+        assert!(!trash.join("info/a.trashinfo").exists());
+        assert!(trash.join("info/huerfano.trashinfo").exists());
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn una_papelera_que_es_un_enlace_se_rechaza_y_su_destino_queda_intacto() {
+        let raiz = tmp("raiz-enlace");
+        let real = papelera_con_cosas(&raiz);
+        let enlace = raiz.join("Trash-enlace");
+        std::os::unix::fs::symlink(&real, &enlace).unwrap();
+
+        let r = vaciar_papelera_en(&enlace);
+
+        assert!(r.is_err(), "{r:?}");
+        assert!(real.join("files/a.txt").is_file());
+        assert!(real.join("files/carpeta/hondo/b.txt").is_file());
+        assert!(real.join("info/a.txt.trashinfo").is_file());
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn un_files_que_es_un_enlace_no_se_recorre_y_se_informa() {
+        let raiz = tmp("files-enlace");
+        let trash = raiz.join("Trash");
+        fs::create_dir_all(&trash).unwrap();
+        let afuera = raiz.join("afuera");
+        fs::create_dir_all(&afuera).unwrap();
+        fs::write(afuera.join("importante.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(&afuera, trash.join("files")).unwrap();
+
+        let r = vaciar_papelera_en(&trash);
+
+        assert!(r.is_err(), "{r:?}");
+        assert!(afuera.join("importante.txt").is_file());
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn un_info_que_es_un_enlace_no_se_toca_y_se_informa() {
+        let raiz = tmp("info-enlace");
+        let trash = raiz.join("Trash");
+        fs::create_dir_all(trash.join("files")).unwrap();
+        fs::write(trash.join("files/a"), "a").unwrap();
+        let afuera = raiz.join("afuera");
+        fs::create_dir_all(&afuera).unwrap();
+        fs::write(afuera.join("a.trashinfo"), "x").unwrap();
+        std::os::unix::fs::symlink(&afuera, trash.join("info")).unwrap();
+
+        let r = vaciar_papelera_en(&trash);
+
+        assert!(r.is_err(), "{r:?}");
+        assert!(afuera.join("a.trashinfo").is_file());
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn si_un_elemento_no_se_pudo_borrar_su_metadata_queda() {
+        use std::os::unix::fs::PermissionsExt;
+        let raiz = tmp("no-borra");
+        let trash = raiz.join("Trash");
+        fs::create_dir_all(trash.join("files/x")).unwrap();
+        fs::create_dir_all(trash.join("info")).unwrap();
+        fs::write(trash.join("files/x/dentro"), "d").unwrap();
+        fs::write(trash.join("files/y"), "y").unwrap();
+        fs::write(trash.join("info/x.trashinfo"), "i").unwrap();
+        fs::write(trash.join("info/y.trashinfo"), "i").unwrap();
+        // Un directorio de sólo lectura no deja borrar lo que tiene adentro.
+        fs::set_permissions(trash.join("files/x"), fs::Permissions::from_mode(0o500)).unwrap();
+
+        // Con permisos de superusuario el borrado igual funciona: no hay forma
+        // confiable de simular el fallo, y se deja sin comprobar.
+        let se_puede_simular = fs::remove_file(trash.join("files/x/dentro")).is_err();
+        if se_puede_simular {
+            let r = vaciar_papelera_en(&trash);
+            assert!(r.is_err(), "{r:?}");
+            assert!(trash.join("info/x.trashinfo").exists());
+            // Lo que sí se borró, se llevó su metadata.
+            assert!(!trash.join("files/y").exists());
+            assert!(!trash.join("info/y.trashinfo").exists());
+        }
+
+        fs::set_permissions(trash.join("files/x"), fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn un_error_distinto_de_no_existe_al_leer_la_papelera_se_informa() {
+        let raiz = tmp("ilegible");
+        // Un archivo en el medio del camino da ENOTDIR, no NotFound.
+        fs::write(raiz.join("archivo"), "x").unwrap();
+        let r = vaciar_papelera_en(&raiz.join("archivo/Trash"));
+        assert!(r.is_err(), "{r:?}");
+        let _ = fs::remove_dir_all(&raiz);
+    }
+
+    #[test]
+    fn la_accion_puntua_85_por_el_nombre_exacto_y_menos_por_el_prefijo() {
+        let exacto = buscar("es", "apagar", 10);
+        let apagar = exacto.iter().find(|f| f.id == "apagar").unwrap();
+        assert!((apagar.puntaje - 85.0).abs() < 1e-9, "{}", apagar.puntaje);
+
+        let prefijo = buscar("es", "apag", 10);
+        let apagar = prefijo.iter().find(|f| f.id == "apagar").unwrap();
+        assert!(apagar.puntaje < 85.0, "{}", apagar.puntaje);
+        assert!((apagar.puntaje - 76.5).abs() < 1e-9, "{}", apagar.puntaje);
     }
 }

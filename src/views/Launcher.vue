@@ -193,10 +193,17 @@ async function choose(index: number) {
 		// backend manda una clave de i18n como mensaje. Pero sólo si nadie se
 		// movió mientras tanto: un rechazo que llega después de que el usuario
 		// escribió o confirmó otra fila no tiene que pisar lo que hay ahora.
-		if (result.origen === 'proceso') {
+		// Un proceso o una acción de sistema que falló se lo dice al usuario y la
+		// ventana queda abierta: un «no tenés permiso», un «ya no existe» o un
+		// apagado que polkit negó, escondidos sin dejar rastro, parecen que se
+		// cumplieron (decisión 2: nunca roto). El backend manda una clave de
+		// i18n. Sólo si nadie se movió mientras tanto: un rechazo que llega
+		// después de que el usuario escribió o eligió otra fila no pisa lo que
+		// hay ahora.
+		if (result.origen === 'proceso' || result.origen === 'sistema') {
 			if (gen === actionGen) {
 				actionError.value = mensajeDeError(error);
-				confirming.value = null;
+				if (result.origen === 'proceso') confirming.value = null;
 			}
 			return;
 		}

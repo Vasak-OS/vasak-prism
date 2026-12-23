@@ -637,6 +637,61 @@ describe('el teclado', () => {
 		});
 	});
 
+	describe('una acción de sistema que falla', () => {
+		async function conAccion() {
+			contestar('buscar', async () => [fromProvider('sistema', 'apagar')]);
+			view = mount(Launcher);
+			await type('x');
+			await sleep(AFTER_DELAY);
+			await settle();
+		}
+
+		test('deja la ventana abierta y muestra el error', async () => {
+			contestar('ejecutar_accion_sistema', async () => {
+				throw new Error('lanzador.accionSistemaFallo');
+			});
+			await conAccion();
+
+			await press('Enter');
+
+			expect(
+				loQueSePidio.filter((call) => call.comando === 'ejecutar_accion_sistema')
+			).toHaveLength(1);
+			expect(view?.find('[role="alert"]').text()).toContain('lanzador.accionSistemaFallo');
+			expect(wasHidden()).toBe(false);
+		});
+
+		test('si sale bien esconde la ventana y no hay error', async () => {
+			contestar('ejecutar_accion_sistema', async () => undefined);
+			await conAccion();
+
+			await press('Enter');
+
+			expect(view?.find('[role="alert"]').exists()).toBe(false);
+			expect(wasHidden()).toBe(true);
+		});
+
+		test('un rechazo viejo no pisa lo que se escribió después', async () => {
+			let rechazar = () => {};
+			contestar(
+				'ejecutar_accion_sistema',
+				() =>
+					new Promise<undefined>((_, no) => {
+						rechazar = () => no(new Error('lanzador.accionSistemaFallo'));
+					})
+			);
+			await conAccion();
+
+			await press('Enter');
+			await type('y');
+			await settle();
+			rechazar();
+			await settle();
+
+			expect(view?.find('[role="alert"]').exists()).toBe(false);
+		});
+	});
+
 	test('una fila de completar escribe en el campo y no cierra', async () => {
 		// Un bang a medias: ofrecerle a alguien que siga escribiendo es más útil
 		// que no ofrecerle nada, y cerrar la ventana ahí sería lo contrario de lo

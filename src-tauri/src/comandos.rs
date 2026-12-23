@@ -394,9 +394,31 @@ pub fn presentar_ventana(id: String) -> Result<(), String> {
 /// las siete acciones no ejecuta nada, igual que un PID que no es número no
 /// cierra ningún proceso. La energía y el bloqueo van por logind (polkit
 /// decide); el cierre de sesión por `uwsm`; la papelera, en el disco.
+///
+/// Asíncrono y en un hilo de bloqueo: la ejecución puede esperar una
+/// autorización interactiva de polkit o recorrer la papelera borrando, y hacerlo
+/// en el hilo de la interfaz dejaría la ventana congelada mientras tanto.
+///
+/// Lo que vuelve a la interfaz es siempre una **clave de i18n**, que es lo que
+/// la ventana sabe traducir: la de un identificador inválido tal cual, y
+/// cualquier fallo de ejecución como una clave genérica, con el detalle crudo
+/// —rutas, errores de D-Bus— al diario y no a la pantalla.
 #[tauri::command]
-pub fn ejecutar_accion_sistema(accion: String) -> Result<(), String> {
-    crate::proveedores::sistema::ejecutar(&accion)
+pub async fn ejecutar_accion_sistema(accion: String) -> Result<(), String> {
+    let resultado = tauri::async_runtime::spawn_blocking(move || {
+        crate::proveedores::sistema::ejecutar(&accion)
+    })
+    .await
+    .map_err(|_| "lanzador.accionSistemaFallo".to_string())?;
+
+    resultado.map_err(|detalle| {
+        if detalle.starts_with("lanzador.") {
+            detalle
+        } else {
+            eprintln!("acción de sistema: {detalle}");
+            "lanzador.accionSistemaFallo".to_string()
+        }
+    })
 }
 
 #[tauri::command]
