@@ -5,8 +5,10 @@
 //! decide nada. Es lo que permite que escribir una letra cueste una llamada y no
 //! quinientas.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
 use tauri::State;
 
 use crate::catalogo::aplicacion::Resultado;
@@ -18,6 +20,33 @@ use crate::lanzador::comando;
 /// La lista muestra ocho a la vez; el resto es para desplazarse. Mandar
 /// quinientos sería serializar quinientos para dibujar ocho.
 const LIMITE: usize = 50;
+
+/// Una fila tal como la ve la ventana: el resultado y si está fijado.
+///
+/// `fijado` no vive en `Resultado` porque lo arman quince proveedores y ninguno
+/// sabe de pines: lo decide esta capa, al final, mirando el registro de uso. Se
+/// aplana (`flatten`) para que la ventana reciba los campos del resultado y
+/// `fijado` al mismo nivel, sin un envoltorio que tendría que desarmar en cada
+/// fila.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FilaUi {
+    #[serde(flatten)]
+    pub resultado: Resultado,
+    /// Si quien usa el sistema fijó esta fila para que aparezca primero.
+    pub fijado: bool,
+}
+
+/// Envuelve filas que no pueden estar fijadas: las de un prefijo —procesos,
+/// fragmentos, shell, web, emoji— son un modo explícito y no se fijan.
+fn sin_fijar(filas: Vec<Resultado>) -> Vec<FilaUi> {
+    filas
+        .into_iter()
+        .map(|resultado| FilaUi {
+            resultado,
+            fijado: false,
+        })
+        .collect()
+}
 
 /// Lo que el backend tiene puesto mientras la aplicación vive.
 pub struct Estado {
@@ -110,11 +139,7 @@ pub fn prefijos(estado: State<'_, Estado>) -> crate::proveedores::prefijos::Pref
 }
 
 #[tauri::command]
-pub fn buscar(
-    estado: State<'_, Estado>,
-    consulta: String,
-    limite: Option<usize>,
-) -> Vec<Resultado> {
+pub fn buscar(estado: State<'_, Estado>, consulta: String, limite: Option<usize>) -> Vec<FilaUi> {
     let limite = limite.unwrap_or(LIMITE).min(LIMITE);
 
     // El prefijo de procesos va primero porque su proveedor lee el sistema y
@@ -122,7 +147,9 @@ pub fn buscar(
     // puro. Igual que los otros prefijos, manda y no mezcla nada abajo.
     if let Some(resto) = crate::proveedores::procesos::desprefijar(&estado.prefijos, &consulta) {
         let mut cache = estado.procesos.lock().unwrap_or_else(|e| e.into_inner());
-        return crate::proveedores::procesos::responder(resto, &mut cache, limite);
+        return sin_fijar(crate::proveedores::procesos::responder(
+            resto, &mut cache, limite,
+        ));
     }
 
     // Los fragmentos también se atienden acá y no en `por_prefijo`: su proveedor
@@ -142,19 +169,19 @@ pub fn buscar(
         } else {
             String::new()
         };
-        return crate::proveedores::snippets::responder(
+        return sin_fijar(crate::proveedores::snippets::responder(
             resto,
             &estado.snippets,
             chrono::Local::now(),
             &portapapeles,
             limite,
-        );
+        ));
     }
 
     // Un prefijo manda: es una elección explícita de quien escribe, y mezclar
     // aplicaciones ahí abajo sería ruido.
     if let Some(filas) = crate::proveedores::por_prefijo(&estado.prefijos, &consulta, limite) {
-        return filas;
+        return sin_fijar(filas);
     }
 
     // Y una letra con un espacio acota a uno solo. Va después de los prefijos
@@ -209,11 +236,9 @@ pub fn buscar(
         fila
     });
 
-    let pesos = estado
-        .uso
-        .as_ref()
-        .map(|uso| uso.lock().unwrap_or_else(|e| e.into_inner()).pesos())
-        .unwrap_or_default();
+    // Los pesos del uso y las claves fijadas se leen de la misma base y con un
+    // solo candado: las dos cosas se necesitan para ordenar esta misma lista.
+    let (pesos, fijados) = pesos_y_fijados(estado.uso.as_deref());
 
     let mut filas = if toca(crate::proveedores::Acotado::Aplicaciones) {
         estado.catalogo.buscar_con_uso(&consulta, limite, &pesos)
@@ -270,6 +295,46 @@ pub fn buscar(
         ));
     }
 
+    rankear(filas, calculo, &fijados, limite)
+}
+
+/// Lee del registro, con una sola toma del candado, los pesos del uso y las
+/// claves fijadas: las dos salen de la misma base y las dos hacen falta para
+/// ordenar la misma lista. Sin registro, las dos vacías —ni uso ni pines—.
+///
+/// Suelta y con el registro por parámetro para poder probarse con una base en
+/// memoria, igual que `con_registro`.
+fn pesos_y_fijados(
+    uso: Option<&Mutex<frecuencia::Uso>>,
+) -> (HashMap<String, f64>, HashSet<String>) {
+    uso.map(|uso| {
+        let uso = uso.lock().unwrap_or_else(|e| e.into_inner());
+        (uso.pesos(), uso.fijados())
+    })
+    .unwrap_or_default()
+}
+
+/// Ordena la lista, pone la cuenta adelante de todo, la recorta y marca cuáles
+/// filas quedaron fijadas para la ventana.
+///
+/// Suelta y pura —toma las filas, la cuenta, las claves fijadas y el límite— para
+/// poder probar el orden con listas escritas a mano: es la parte que decide qué
+/// se ve primero, y la única manera de comprobarla sin levantar media aplicación.
+fn rankear(
+    mut filas: Vec<Resultado>,
+    calculo: Option<Resultado>,
+    fijados: &HashSet<String>,
+    limite: usize,
+) -> Vec<FilaUi> {
+    // Lo fijado se levanta antes de ordenar: un resultado fijado va arriba de
+    // todo lo que no lo está, y entre dos fijados sigue mandando el que más se
+    // parece a lo escrito. Se mira la misma clave que la frecuencia —la fila, o
+    // la fila y su acción—, así que fijar una acción no fija su aplicación.
+    for fila in &mut filas {
+        let clave = frecuencia::clave(&fila.id, fila.accion.as_deref());
+        fila.puntaje = frecuencia::con_fijado(fila.puntaje, fijados.contains(&clave));
+    }
+
     filas.sort_by(|a, b| {
         b.puntaje
             .partial_cmp(&a.puntaje)
@@ -278,13 +343,25 @@ pub fn buscar(
     });
 
     if let Some(cuenta) = calculo {
-        // Adelante de todo: es la respuesta exacta a lo que se escribió.
+        // Adelante de todo: es la respuesta exacta a lo que se escribió, y por eso
+        // le gana hasta a lo fijado —nadie fija «2+2»—.
         filas.insert(0, cuenta);
     }
 
     // El límite es cuántas filas se mandan, no cuántas se buscan.
     filas.truncate(limite);
+
+    // Recién al final se marca cuáles están fijadas, para que la ventana dibuje
+    // la insignia: la cuenta nunca lo está, y el resto sale del mismo juego de
+    // claves con el que se acaba de ordenar.
     filas
+        .into_iter()
+        .map(|resultado| {
+            let clave = frecuencia::clave(&resultado.id, resultado.accion.as_deref());
+            let fijado = fijados.contains(&clave);
+            FilaUi { resultado, fijado }
+        })
+        .collect()
 }
 
 /// Trae al frente una ventana abierta.
@@ -556,6 +633,45 @@ pub fn lanzar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> 
     Ok(())
 }
 
+/// Corre algo sobre el registro de uso, o avisa que no hay registro.
+///
+/// Sin la base no se puede fijar ni soltar nada, y decirlo es mejor que un pin
+/// que parece que anduvo y no persiste (decisión 2 del taller: nunca roto). La
+/// clave la traduce la ventana, como el resto de los errores que suben de acá.
+///
+/// Toma el registro suelto —`Option<&Mutex<Uso>>`— y no el `Estado` entero para
+/// poder probarse con una base en memoria y con `None`, que son las dos ramas
+/// que importan; armar un `Estado` completo sólo para esto sería andamiaje.
+fn con_registro(
+    uso: Option<&Mutex<frecuencia::Uso>>,
+    que: impl FnOnce(&frecuencia::Uso) -> Result<(), String>,
+) -> Result<(), String> {
+    let uso = uso.ok_or_else(|| "lanzador.sinRegistroUso".to_string())?;
+    let guardado = uso.lock().unwrap_or_else(|e| e.into_inner());
+    que(&guardado)
+}
+
+/// Fija una fila para que aparezca primero cuando coincide.
+///
+/// Es una elección explícita de quien usa el lanzador, no algo que se deduzca
+/// del uso: por eso lo decide quien escribe, con su propio comando, y no el
+/// `anotar` que corre al lanzar. La clave es la misma que la de la frecuencia —la
+/// fila, o la fila y su acción—, así que fijar «ventana privada» no fija Firefox.
+#[tauri::command]
+pub fn fijar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> Result<(), String> {
+    con_registro(estado.uso.as_deref(), |uso| {
+        uso.fijar(&frecuencia::clave(&id, accion.as_deref()))
+    })
+}
+
+/// La suelta: vuelve a ordenarse por texto y uso como cualquier otra.
+#[tauri::command]
+pub fn soltar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> Result<(), String> {
+    con_registro(estado.uso.as_deref(), |uso| {
+        uso.soltar(&frecuencia::clave(&id, accion.as_deref()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,5 +755,232 @@ mod tests {
             matar_proceso(pid.to_string()),
             Err("lanzador.cierreYaNoExiste".to_string())
         );
+    }
+
+    fn fila(id: &str, accion: Option<&str>, titulo: &str, puntaje: f64) -> Resultado {
+        Resultado {
+            id: id.to_string(),
+            accion: accion.map(str::to_string),
+            titulo: titulo.to_string(),
+            subtitulo: None,
+            subtitulo_dato: None,
+            icono: None,
+            puntaje,
+            origen: crate::catalogo::aplicacion::Origen::Aplicacion,
+        }
+    }
+
+    fn fijados(claves: &[&str]) -> HashSet<String> {
+        claves.iter().map(|c| c.to_string()).collect()
+    }
+
+    fn ids(filas: &[FilaUi]) -> Vec<&str> {
+        filas.iter().map(|f| f.resultado.id.as_str()).collect()
+    }
+
+    #[test]
+    fn lo_fijado_va_primero_aunque_su_texto_coincida_menos() {
+        let filas = vec![
+            fila("a.desktop", None, "A", 500.0),
+            fila("b.desktop", None, "B", 1.0),
+        ];
+
+        let salida = rankear(filas, None, &fijados(&["b.desktop"]), 10);
+
+        assert_eq!(ids(&salida), ["b.desktop", "a.desktop"]);
+        assert!(salida[0].fijado);
+        assert!(!salida[1].fijado);
+    }
+
+    #[test]
+    fn entre_dos_fijadas_va_primero_la_de_mayor_puntaje() {
+        let filas = vec![
+            fila("a.desktop", None, "A", 5.0),
+            fila("b.desktop", None, "B", 50.0),
+            fila("c.desktop", None, "C", 500.0),
+        ];
+
+        let salida = rankear(filas, None, &fijados(&["a.desktop", "b.desktop"]), 10);
+
+        assert_eq!(ids(&salida), ["b.desktop", "a.desktop", "c.desktop"]);
+    }
+
+    #[test]
+    fn la_cuenta_va_adelante_de_todo_incluso_de_lo_fijado() {
+        let filas = vec![fila("a.desktop", None, "A", 1.0)];
+        let cuenta = fila("4", None, "4", 1000.0);
+
+        let salida = rankear(filas, Some(cuenta), &fijados(&["a.desktop", "4"]), 10);
+
+        assert_eq!(ids(&salida), ["4", "a.desktop"]);
+        assert!(salida[1].fijado);
+    }
+
+    #[test]
+    fn la_cuenta_no_figura_como_fijada() {
+        let cuenta = fila("4", None, "4", 1000.0);
+
+        let salida = rankear(Vec::new(), Some(cuenta), &HashSet::new(), 10);
+
+        assert_eq!(salida.len(), 1);
+        assert!(!salida[0].fijado);
+    }
+
+    #[test]
+    fn fijar_la_accion_no_marca_la_aplicacion() {
+        let filas = vec![
+            fila("firefox.desktop", None, "Firefox", 100.0),
+            fila("firefox.desktop", Some("privada"), "Ventana privada", 10.0),
+        ];
+
+        let salida = rankear(filas, None, &fijados(&["firefox.desktop#privada"]), 10);
+
+        assert_eq!(salida[0].resultado.accion.as_deref(), Some("privada"));
+        assert!(salida[0].fijado);
+        assert_eq!(salida[1].resultado.accion, None);
+        assert!(!salida[1].fijado);
+    }
+
+    #[test]
+    fn fijar_la_aplicacion_no_marca_su_accion() {
+        let filas = vec![
+            fila("firefox.desktop", Some("privada"), "Ventana privada", 100.0),
+            fila("firefox.desktop", None, "Firefox", 10.0),
+        ];
+
+        let salida = rankear(filas, None, &fijados(&["firefox.desktop"]), 10);
+
+        assert_eq!(salida[0].resultado.accion, None);
+        assert!(salida[0].fijado);
+        assert!(!salida[1].fijado);
+    }
+
+    #[test]
+    fn sin_fijados_se_ordena_por_puntaje_y_desempata_por_titulo() {
+        let filas = vec![
+            fila("z.desktop", None, "Zeta", 10.0),
+            fila("b.desktop", None, "Beta", 10.0),
+            fila("m.desktop", None, "Mayor", 99.0),
+        ];
+
+        let salida = rankear(filas, None, &HashSet::new(), 10);
+
+        assert_eq!(ids(&salida), ["m.desktop", "b.desktop", "z.desktop"]);
+        assert!(salida.iter().all(|f| !f.fijado));
+    }
+
+    #[test]
+    fn el_limite_recorta_despues_de_ordenar() {
+        let filas = vec![
+            fila("a.desktop", None, "A", 1.0),
+            fila("b.desktop", None, "B", 2.0),
+            fila("c.desktop", None, "C", 3.0),
+        ];
+
+        let salida = rankear(filas, None, &fijados(&["a.desktop"]), 2);
+
+        assert_eq!(ids(&salida), ["a.desktop", "c.desktop"]);
+    }
+
+    #[test]
+    fn una_fila_serializa_el_resultado_y_fijado_al_mismo_nivel() {
+        let salida = rankear(
+            vec![fila("a.desktop", None, "A", 1.0)],
+            None,
+            &fijados(&["a.desktop"]),
+            10,
+        );
+
+        let json = serde_json::to_value(&salida[0]).unwrap();
+
+        assert_eq!(json["id"], "a.desktop");
+        assert_eq!(json["fijado"], true);
+        assert!(json.get("resultado").is_none());
+    }
+
+    #[test]
+    fn sin_fijar_marca_todas_como_no_fijadas() {
+        let salida = sin_fijar(vec![fila("a", None, "A", 1.0), fila("b", None, "B", 1.0)]);
+
+        assert_eq!(salida.len(), 2);
+        assert!(salida.iter().all(|f| !f.fijado));
+    }
+
+    #[test]
+    fn sin_registro_de_uso_no_se_puede_fijar_ni_soltar() {
+        let fijar = con_registro(None, |uso| uso.fijar("x"));
+        let soltar = con_registro(None, |uso| uso.soltar("x"));
+
+        assert_eq!(fijar, Err("lanzador.sinRegistroUso".to_string()));
+        assert_eq!(soltar, Err("lanzador.sinRegistroUso".to_string()));
+    }
+
+    #[test]
+    fn con_registro_fija_y_la_clave_queda_fijada() {
+        let registro = Mutex::new(frecuencia::Uso::en_memoria().unwrap());
+
+        assert_eq!(con_registro(Some(&registro), |uso| uso.fijar("x")), Ok(()));
+
+        assert!(registro.lock().unwrap().esta_fijado("x"));
+    }
+
+    #[test]
+    fn con_registro_suelta_y_la_clave_deja_de_estar_fijada() {
+        let registro = Mutex::new(frecuencia::Uso::en_memoria().unwrap());
+        registro.lock().unwrap().fijar("x").unwrap();
+
+        assert_eq!(con_registro(Some(&registro), |uso| uso.soltar("x")), Ok(()));
+
+        assert!(!registro.lock().unwrap().esta_fijado("x"));
+    }
+
+    #[test]
+    fn con_registro_propaga_el_error_del_cierre_tal_cual() {
+        let registro = Mutex::new(frecuencia::Uso::en_memoria().unwrap());
+
+        let salida = con_registro(Some(&registro), |_| Err("falló la base".to_string()));
+
+        assert_eq!(salida, Err("falló la base".to_string()));
+    }
+
+    #[test]
+    fn con_registro_sigue_andando_si_otro_hilo_dejó_el_candado_envenenado() {
+        let registro = std::sync::Arc::new(Mutex::new(frecuencia::Uso::en_memoria().unwrap()));
+        let otro = registro.clone();
+        let _ = std::thread::spawn(move || {
+            let _guardado = otro.lock().unwrap();
+            panic!("se cae con el candado tomado");
+        })
+        .join();
+
+        assert_eq!(con_registro(Some(&registro), |uso| uso.fijar("x")), Ok(()));
+        assert!(registro
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .esta_fijado("x"));
+    }
+
+    #[test]
+    fn sin_registro_de_uso_no_hay_pesos_ni_fijados() {
+        let (pesos, fijados) = pesos_y_fijados(None);
+
+        assert!(pesos.is_empty());
+        assert!(fijados.is_empty());
+    }
+
+    #[test]
+    fn pesos_y_fijados_salen_de_la_misma_base() {
+        let registro = Mutex::new(frecuencia::Uso::en_memoria().unwrap());
+        {
+            let uso = registro.lock().unwrap();
+            uso.anotar("firefox.desktop").unwrap();
+            uso.fijar("firefox.desktop").unwrap();
+        }
+
+        let (pesos, fijados) = pesos_y_fijados(Some(&registro));
+
+        assert!(pesos.contains_key("firefox.desktop"));
+        assert!(fijados.contains("firefox.desktop"));
+        assert_eq!(fijados.len(), 1);
     }
 }

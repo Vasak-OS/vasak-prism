@@ -30,4 +30,7 @@ lanzador:
   cierreSinPermiso: You don't have permission to close that process
   cierreYaNoExiste: That process no longer exists
   cierreFallo: The process couldn't be closed
+  fijar: Pin to top
+  soltar: Unpin
+  sinRegistroUso: The pin couldn't be saved
   nada: Nothing by that name

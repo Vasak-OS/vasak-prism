@@ -33,7 +33,7 @@
 import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import { ListRow, ThemeIcon } from '@vasakgroup/vue-libvasak';
 import { computed } from 'vue';
-import type { Origen, Resultado } from '@/servicios/busqueda';
+import { type Origen, puedeFijarse, type Resultado } from '@/servicios/busqueda';
 
 const props = defineProps<{
 	result: Resultado;
@@ -43,9 +43,41 @@ const props = defineProps<{
 	id: string;
 }>();
 
-defineEmits<{ choose: []; point: [] }>();
+defineEmits<{ choose: []; point: []; togglePin: [] }>();
 
 const { t } = useI18n();
+
+/**
+ * Si se puede ofrecer fijar esta fila. La regla es una sola y vive en el
+ * servicio: así la fila y la ventana no deciden cada una por su lado. Una fila
+ * ya fijada muestra la insignia igual, venga de donde venga, por si alguna vez
+ * se fijó algo que después dejó de poder fijarse.
+ */
+const puedeFijar = computed(() => puedeFijarse(props.result.origen));
+
+/**
+ * Cuándo se ve el pin. Siempre si la fila está fijada —para verlo al recorrer la
+ * lista—, y además en la fila marcada si se puede fijar: pasar el puntero la
+ * marca, así que en la práctica aparece al pasar por encima.
+ */
+const mostrarPin = computed(
+	() => props.result.fijado === true || (props.selected && puedeFijar.value)
+);
+
+/**
+ * La estrella llena para lo fijado, la vacía para ofrecer fijarlo. Con nombres
+ * de respaldo porque no todo tema trae el mismo juego: el pin de GNOME o el
+ * emblema de favorito sirven igual.
+ */
+const iconoPin = computed(() =>
+	props.result.fijado ? 'starred-symbolic' : 'non-starred-symbolic'
+);
+const respaldosPin = computed<readonly string[]>(() =>
+	props.result.fijado ? ['emblem-favorite-symbolic', 'view-pin-symbolic'] : ['view-pin-symbolic']
+);
+
+/** «Dejar de fijar» si está fijada, «Fijar arriba» si no. */
+const etiquetaPin = computed(() => t(props.result.fijado ? 'lanzador.soltar' : 'lanzador.fijar'));
 
 /**
  * El subtítulo, traducido si corresponde.
@@ -89,6 +121,23 @@ const subtitle = computed(() => {
         <!-- Un hueco del mismo tamaño cuando no hay icono, para que el texto de
              las filas quede alineado y la lista no se vea rota. -->
         <span v-else class="size-8 shrink-0" />
+      </template>
+      <!-- El pin, a la derecha. `click.stop` para no elegir la fila al tocarlo,
+           y `tabindex="-1"` porque el foco vive en el campo de búsqueda: a la
+           lista se llega con las flechas, no con el tabulador. El color del
+           fijado es el acento del esquema (`primary`), no uno literal
+           (decisión 8). -->
+      <template v-if="mostrarPin" #trailing>
+        <button
+          type="button"
+          tabindex="-1"
+          class="flex items-center justify-center rounded-corner-xs p-1"
+          :class="result.fijado ? 'text-primary' : 'text-tx-muted hover:text-tx-main'"
+          :aria-label="etiquetaPin"
+          :aria-pressed="result.fijado === true"
+          @click.stop="$emit('togglePin')">
+          <ThemeIcon :name="iconoPin" :fallbacks="respaldosPin" :size="16" type="symbol" tint />
+        </button>
       </template>
     </ListRow>
   </div>

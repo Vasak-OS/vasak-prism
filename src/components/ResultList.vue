@@ -41,7 +41,11 @@ const props = defineProps<{
 	selected: number;
 }>();
 
-const emit = defineEmits<{ choose: [index: number]; point: [index: number] }>();
+const emit = defineEmits<{
+	choose: [index: number];
+	point: [index: number];
+	togglePin: [index: number];
+}>();
 
 const box = ref<HTMLElement | null>(null);
 const scrollTop = ref(0);
@@ -132,7 +136,8 @@ watch(
           :height="RESULT_ROW_HEIGHT"
           :selected="rows.primera + position === selected"
           @choose="emit('choose', rows.primera + position)"
-          @point="emit('point', rows.primera + position)" />
+          @point="emit('point', rows.primera + position)"
+          @toggle-pin="emit('togglePin', rows.primera + position)" />
       </div>
       <div
         v-if="detached !== null"
@@ -144,7 +149,8 @@ watch(
           :height="RESULT_ROW_HEIGHT"
           selected
           @choose="emit('choose', detached)"
-          @point="emit('point', detached)" />
+          @point="emit('point', detached)"
+          @toggle-pin="emit('togglePin', detached)" />
       </div>
     </div>
   </div>

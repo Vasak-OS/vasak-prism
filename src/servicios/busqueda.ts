@@ -38,10 +38,44 @@ export interface Resultado {
 	subtituloDato: string | null;
 	puntaje: number;
 	origen: Origen;
+	/**
+	 * Si quien usa el sistema fijó esta fila para que aparezca primero. Lo manda
+	 * el backend en cada fila; opcional acá para que una prueba pueda armar una
+	 * fila sin decirlo —no fijada— sin que deje de tipar.
+	 */
+	fijado?: boolean;
 }
 
 export function buscar(consulta: string, limite?: number): Promise<Resultado[]> {
 	return invoke<Resultado[]>('buscar', { consulta, limite });
+}
+
+/**
+ * Fija una fila para que aparezca primero cuando coincide, o la suelta.
+ *
+ * Es estado de uso por ítem —como la frecuencia—, no una opción de
+ * configuración: por eso vive en el registro del propio lanzador y no en
+ * Ajustes. Se manda `id` y `accion`, que es lo que identifica una fila; el
+ * backend arma con eso la misma clave con la que ordena y aprende del uso.
+ */
+export function fijar(resultado: Resultado): Promise<void> {
+	return invoke<void>('fijar', { id: resultado.id, accion: resultado.accion });
+}
+
+export function soltar(resultado: Resultado): Promise<void> {
+	return invoke<void>('soltar', { id: resultado.id, accion: resultado.accion });
+}
+
+/**
+ * Qué orígenes tiene sentido fijar: apps —y sus acciones—, archivos y recientes.
+ *
+ * Lo demás —una cuenta, un emoji, un proceso, un comando— es la respuesta a lo
+ * que se escribió en el momento, no algo a lo que se vuelve. La fuente única de
+ * esta regla vive acá para que la fila y la ventana no decidan cada una por su
+ * lado cuál ofrece fijar y cuál intenta hacerlo.
+ */
+export function puedeFijarse(origen: Origen): boolean {
+	return origen === 'aplicacion' || origen === 'archivo' || origen === 'reciente';
 }
 
 /**
