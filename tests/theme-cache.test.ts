@@ -143,8 +143,9 @@ describe('cableado contra el parpadeo de tema', () => {
 		const html = read('../index.html');
 		const scriptMatch = html.match(PRE_BOOT_SCRIPT);
 		expect(scriptMatch).not.toBeNull();
-		expect(html.indexOf('<script>')).toBeLessThan(html.indexOf('</head>'));
-		expect(html.indexOf('<script>')).toBeLessThan(html.indexOf('type="module"'));
+		const scriptStart = (scriptMatch as RegExpMatchArray).index as number;
+		expect(scriptStart).toBeLessThan(html.indexOf('</head>'));
+		expect(scriptStart).toBeLessThan(html.indexOf('type="module"'));
 
 		const body = (scriptMatch as RegExpMatchArray)[1];
 		expect(body).toContain(`"${THEME_KEY}"`);
