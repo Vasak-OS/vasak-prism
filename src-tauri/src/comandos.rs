@@ -629,14 +629,15 @@ pub fn lanzar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> 
 /// Sin la base no se puede fijar ni soltar nada, y decirlo es mejor que un pin
 /// que parece que anduvo y no persiste (decisión 2 del taller: nunca roto). La
 /// clave la traduce la ventana, como el resto de los errores que suben de acá.
+///
+/// Toma el registro suelto —`Option<&Mutex<Uso>>`— y no el `Estado` entero para
+/// poder probarse con una base en memoria y con `None`, que son las dos ramas
+/// que importan; armar un `Estado` completo sólo para esto sería andamiaje.
 fn con_registro(
-    estado: &Estado,
+    uso: Option<&Mutex<frecuencia::Uso>>,
     que: impl FnOnce(&frecuencia::Uso) -> Result<(), String>,
 ) -> Result<(), String> {
-    let uso = estado
-        .uso
-        .as_ref()
-        .ok_or_else(|| "lanzador.sinRegistroUso".to_string())?;
+    let uso = uso.ok_or_else(|| "lanzador.sinRegistroUso".to_string())?;
     let guardado = uso.lock().unwrap_or_else(|e| e.into_inner());
     que(&guardado)
 }
@@ -649,7 +650,7 @@ fn con_registro(
 /// fila, o la fila y su acción—, así que fijar «ventana privada» no fija Firefox.
 #[tauri::command]
 pub fn fijar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> Result<(), String> {
-    con_registro(&estado, |uso| {
+    con_registro(estado.uso.as_deref(), |uso| {
         uso.fijar(&frecuencia::clave(&id, accion.as_deref()))
     })
 }
@@ -657,7 +658,7 @@ pub fn fijar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> R
 /// La suelta: vuelve a ordenarse por texto y uso como cualquier otra.
 #[tauri::command]
 pub fn soltar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> Result<(), String> {
-    con_registro(&estado, |uso| {
+    con_registro(estado.uso.as_deref(), |uso| {
         uso.soltar(&frecuencia::clave(&id, accion.as_deref()))
     })
 }
