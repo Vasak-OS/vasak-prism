@@ -856,6 +856,42 @@ mod tests {
         assert_eq!(ids(&salida), ["pantalla.desktop", "apagar"]);
     }
 
+    /// Hermana de la anterior para la consulta por **prefijo**: «apag» contra
+    /// una aplicación cuyo nombre tiene una palabra que empieza con lo escrito,
+    /// «Opciones de apagado» (80, el escalón de «palabra»), y la acción Apagar
+    /// (90 × `PESO` = 76,5). Subir `PESO` por encima de 0,85 lleva la acción por
+    /// prefijo a 81, por encima de la aplicación (80): la regresión original del
+    /// issue. Los puntajes salen de `puntaje` y de `sistema::buscar`, no están
+    /// escritos a mano, y los títulos hacen que un empate lo ganara la acción por
+    /// orden alfabético («Apagar» < «Opciones de apagado»): decide el puntaje.
+    /// No sirve «Apagar pantalla»: empieza con «apag» y puntúa 90, y ahí la
+    /// acción (hasta 0,9 de `PESO`) nunca la alcanza, así que no detecta nada.
+    #[test]
+    fn una_accion_de_sistema_por_prefijo_no_queda_arriba_de_una_aplicacion_que_coincide_igual() {
+        let app = crate::catalogo::puntaje::puntaje("apag", "Opciones de apagado");
+        let accion = crate::proveedores::sistema::buscar("es", "apag", 8)
+            .into_iter()
+            .find(|f| f.id == "apagar")
+            .expect("«apag» tiene que encontrar la acción Apagar por prefijo");
+
+        assert!(
+            accion.puntaje < app,
+            "la acción por prefijo ({}) no puede alcanzar a la aplicación ({app})",
+            accion.puntaje
+        );
+
+        let salida = rankear(
+            vec![
+                accion,
+                fila("opciones.desktop", None, "Opciones de apagado", app),
+            ],
+            None,
+            &HashSet::new(),
+            10,
+        );
+        assert_eq!(ids(&salida), ["opciones.desktop", "apagar"]);
+    }
+
     #[test]
     fn lo_fijado_va_primero_aunque_su_texto_coincida_menos() {
         let filas = vec![
