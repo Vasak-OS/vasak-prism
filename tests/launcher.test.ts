@@ -61,6 +61,7 @@ function fromProvider(
 		| 'configuracion'
 		| 'ventana'
 		| 'archivo'
+		| 'sistema'
 		| 'proceso',
 	id: string
 ) {
@@ -414,6 +415,12 @@ describe('el teclado', () => {
 				key: 'destino',
 				expected: '/home/pato/notas.md',
 			},
+			{
+				row: fromProvider('sistema', 'apagar'),
+				comando: 'ejecutar_accion_sistema',
+				key: 'accion',
+				expected: 'apagar',
+			},
 		];
 
 		for (const scenario of scenarios) {
@@ -627,6 +634,97 @@ describe('el teclado', () => {
 
 			expect(killRequests()).toHaveLength(1);
 			expect(killRequests()[0]?.args.pid).toBe('222');
+		});
+	});
+
+	describe('una acción de sistema que falla', () => {
+		async function conAccion() {
+			contestar('buscar', async () => [fromProvider('sistema', 'apagar')]);
+			view = mount(Launcher);
+			await type('x');
+			await sleep(AFTER_DELAY);
+			await settle();
+		}
+
+		test('deja la ventana abierta y muestra el error', async () => {
+			contestar('ejecutar_accion_sistema', async () => {
+				throw new Error('lanzador.accionSistemaFallo');
+			});
+			await conAccion();
+
+			await press('Enter');
+
+			expect(
+				loQueSePidio.filter((call) => call.comando === 'ejecutar_accion_sistema')
+			).toHaveLength(1);
+			expect(view?.find('[role="alert"]').text()).toContain('lanzador.accionSistemaFallo');
+			expect(wasHidden()).toBe(false);
+		});
+
+		test('si sale bien esconde la ventana y no hay error', async () => {
+			contestar('ejecutar_accion_sistema', async () => undefined);
+			await conAccion();
+
+			await press('Enter');
+
+			expect(view?.find('[role="alert"]').exists()).toBe(false);
+			expect(wasHidden()).toBe(true);
+		});
+
+		test('un rechazo viejo no pisa lo que se escribió después', async () => {
+			let rechazar = () => {};
+			contestar(
+				'ejecutar_accion_sistema',
+				() =>
+					new Promise<undefined>((_, no) => {
+						rechazar = () => no(new Error('lanzador.accionSistemaFallo'));
+					})
+			);
+			await conAccion();
+
+			await press('Enter');
+			await type('y');
+			await settle();
+			rechazar();
+			await settle();
+
+			expect(view?.find('[role="alert"]').exists()).toBe(false);
+		});
+
+		test('el rechazo tardío de una acción anterior no pisa el error de la siguiente', async () => {
+			const rechazos = new Map<string, (e: Error) => void>();
+			contestar(
+				'ejecutar_accion_sistema',
+				(args) =>
+					new Promise<undefined>((_, no) => {
+						rechazos.set(String(args.accion), no);
+					})
+			);
+			contestar('buscar', async () => [
+				fromProvider('sistema', 'apagar'),
+				fromProvider('sistema', 'reiniciar'),
+			]);
+			view = mount(Launcher);
+			await type('x');
+			await sleep(AFTER_DELAY);
+			await settle();
+
+			// Dos acciones seguidas, sin escribir en el medio.
+			await press('Enter');
+			await press('ArrowDown');
+			await press('Enter');
+			expect(rechazos.size).toBe(2);
+
+			// Rechaza primero la segunda, y después la primera (la tardía).
+			rechazos.get('reiniciar')?.(new Error('error de reiniciar'));
+			await settle();
+			expect(view?.find('[role="alert"]').text()).toContain('error de reiniciar');
+
+			rechazos.get('apagar')?.(new Error('error de apagar'));
+			await settle();
+
+			expect(view?.find('[role="alert"]').text()).toContain('error de reiniciar');
+			expect(view?.find('[role="alert"]').text()).not.toContain('error de apagar');
 		});
 	});
 

@@ -22,6 +22,9 @@ lanzador:
   buscarEn: "Search on {0}"
   ejecutar: Enter runs the command
   enLaConfiguracion: In settings
+  accionDeSistema: System action
+  accionSistemaInvalida: That isn't a system action
+  accionSistemaFallo: The action couldn't be carried out
   ventanaAbierta: Open window
   cerrarProceso: "Enter closes the process (PID {0})"
   liberarPuerto: "Listening on port {0} · Enter closes it"

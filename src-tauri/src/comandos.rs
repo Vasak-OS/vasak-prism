@@ -279,6 +279,14 @@ pub fn buscar(estado: State<'_, Estado>, consulta: String, limite: Option<usize>
             &estado.idioma,
             limite,
         ));
+        // Las acciones de sistema curadas —energía y sesión—: aparecen por su
+        // nombre, sin prefijo, como una aplicación. Acotando no van: quien
+        // escribió `f ` pidió archivos.
+        filas.extend(crate::proveedores::sistema::buscar(
+            &estado.idioma,
+            &consulta,
+            limite,
+        ));
     }
 
     // Los recientes se leen del archivo donde el escritorio ya los anota, así
@@ -378,6 +386,41 @@ pub fn presentar_ventana(id: String) -> Result<(), String> {
 /// no es un número no cierra nada, y conviene que el error lo diga en vez de
 /// que la conversión falle muda. El resto —permisos, que ya no exista— lo
 /// cuenta `procesos::matar` con el errno (decisión 2 del taller: nunca roto).
+/// Lleva a cabo una acción de sistema curada —bloquear, cerrar sesión,
+/// suspender, hibernar, reiniciar, apagar, vaciar la papelera—.
+///
+/// El identificador llega como texto —es el `id` de la fila— y lo valida el
+/// proveedor contra su lista cerrada antes de tocar nada: uno que no sea una de
+/// las siete acciones no ejecuta nada, igual que un PID que no es número no
+/// cierra ningún proceso. La energía y el bloqueo van por logind (polkit
+/// decide); el cierre de sesión por `uwsm`; la papelera, en el disco.
+///
+/// Asíncrono y en un hilo de bloqueo: la ejecución puede esperar una
+/// autorización interactiva de polkit o recorrer la papelera borrando, y hacerlo
+/// en el hilo de la interfaz dejaría la ventana congelada mientras tanto.
+///
+/// Lo que vuelve a la interfaz es siempre una **clave de i18n**, que es lo que
+/// la ventana sabe traducir: la de un identificador inválido tal cual, y
+/// cualquier fallo de ejecución como una clave genérica, con el detalle crudo
+/// —rutas, errores de D-Bus— al diario y no a la pantalla.
+#[tauri::command]
+pub async fn ejecutar_accion_sistema(accion: String) -> Result<(), String> {
+    let resultado = tauri::async_runtime::spawn_blocking(move || {
+        crate::proveedores::sistema::ejecutar(&accion)
+    })
+    .await
+    .map_err(|_| "lanzador.accionSistemaFallo".to_string())?;
+
+    resultado.map_err(|detalle| {
+        if detalle.starts_with("lanzador.") {
+            detalle
+        } else {
+            eprintln!("acción de sistema: {detalle}");
+            "lanzador.accionSistemaFallo".to_string()
+        }
+    })
+}
+
 #[tauri::command]
 pub fn matar_proceso(pid: String) -> Result<(), String> {
     let pid = pid
@@ -776,6 +819,77 @@ mod tests {
 
     fn ids(filas: &[FilaUi]) -> Vec<&str> {
         filas.iter().map(|f| f.resultado.id.as_str()).collect()
+    }
+
+    /// Una acción de sistema (apagar, reiniciar…) es destructiva: nunca debe
+    /// quedar arriba de una aplicación que coincide igual o mejor. La colisión
+    /// real es «apagar» contra la aplicación «Apagar pantalla» (~90): la acción
+    /// exacta vale 100 × `PESO` = 85 y tiene que quedar por debajo. Los puntajes
+    /// no están escritos a mano: salen de `puntaje` y de `sistema::buscar`, así
+    /// que subir `PESO` por encima de 0,85 vuelve a meter la acción arriba de la
+    /// aplicación (la regresión del issue) y rompe esta prueba. Los títulos están
+    /// elegidos para que, en un empate, ganara la acción por orden alfabético
+    /// («Apagar» < «Apagar pantalla»): lo que decide es el puntaje.
+    #[test]
+    fn una_accion_de_sistema_no_queda_arriba_de_una_aplicacion_que_coincide_igual_o_mejor() {
+        let app = crate::catalogo::puntaje::puntaje("apagar", "Apagar pantalla");
+        let accion = crate::proveedores::sistema::buscar("es", "apagar", 8)
+            .into_iter()
+            .find(|f| f.id == "apagar")
+            .expect("«apagar» tiene que encontrar la acción Apagar");
+
+        assert!(
+            accion.puntaje < app,
+            "la acción ({}) no puede alcanzar a la aplicación ({app})",
+            accion.puntaje
+        );
+
+        let salida = rankear(
+            vec![
+                accion,
+                fila("pantalla.desktop", None, "Apagar pantalla", app),
+            ],
+            None,
+            &HashSet::new(),
+            10,
+        );
+        assert_eq!(ids(&salida), ["pantalla.desktop", "apagar"]);
+    }
+
+    /// Hermana de la anterior para la consulta por **prefijo**: «apag» contra
+    /// una aplicación cuyo nombre tiene una palabra que empieza con lo escrito,
+    /// «Opciones de apagado» (80, el escalón de «palabra»), y la acción Apagar
+    /// (90 × `PESO` = 76,5). Subir `PESO` por encima de 0,85 lleva la acción por
+    /// prefijo a 81, por encima de la aplicación (80): la regresión original del
+    /// issue. Los puntajes salen de `puntaje` y de `sistema::buscar`, no están
+    /// escritos a mano, y los títulos hacen que un empate lo ganara la acción por
+    /// orden alfabético («Apagar» < «Opciones de apagado»): decide el puntaje.
+    /// No sirve «Apagar pantalla»: empieza con «apag» y puntúa 90, y ahí la
+    /// acción (hasta 0,9 de `PESO`) nunca la alcanza, así que no detecta nada.
+    #[test]
+    fn una_accion_de_sistema_por_prefijo_no_queda_arriba_de_una_aplicacion_que_coincide_igual() {
+        let app = crate::catalogo::puntaje::puntaje("apag", "Opciones de apagado");
+        let accion = crate::proveedores::sistema::buscar("es", "apag", 8)
+            .into_iter()
+            .find(|f| f.id == "apagar")
+            .expect("«apag» tiene que encontrar la acción Apagar por prefijo");
+
+        assert!(
+            accion.puntaje < app,
+            "la acción por prefijo ({}) no puede alcanzar a la aplicación ({app})",
+            accion.puntaje
+        );
+
+        let salida = rankear(
+            vec![
+                accion,
+                fila("opciones.desktop", None, "Opciones de apagado", app),
+            ],
+            None,
+            &HashSet::new(),
+            10,
+        );
+        assert_eq!(ids(&salida), ["opciones.desktop", "apagar"]);
     }
 
     #[test]

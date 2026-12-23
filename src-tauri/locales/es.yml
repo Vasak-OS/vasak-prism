@@ -31,6 +31,9 @@ lanzador:
   buscarEn: "Buscar en {0}"
   ejecutar: Enter ejecuta el comando
   enLaConfiguracion: En la configuración
+  accionDeSistema: Acción del sistema
+  accionSistemaInvalida: Esa no es una acción del sistema
+  accionSistemaFallo: No se pudo llevar a cabo la acción
   ventanaAbierta: Ventana abierta
   cerrarProceso: "Enter cierra el proceso (PID {0})"
   liberarPuerto: "Escucha en el puerto {0} · Enter lo cierra"
