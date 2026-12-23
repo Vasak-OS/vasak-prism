@@ -9,6 +9,11 @@ lanzador:
   escribi: Type to search
   prefijos: "f files · w windows · a apps · > command · ? web · : emoji · ! processes · ; snippets"
   copiar: Enter copies the result
+  copiarDato: "{0} · Enter copies"
+  jsonValido: Valid JSON · Enter copies formatted
+  jsonInvalido: "Invalid JSON: {0}"
+  base64Invalido: Invalid base64
+  tsInvalido: Not an epoch or a date
   cotizacionDel: "Rate from {0}"
   horaEn: "Time in {0}"
   horaLocal: Local time

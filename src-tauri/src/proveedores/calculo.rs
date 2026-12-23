@@ -42,6 +42,18 @@ pub fn resolver(consulta: &str) -> Option<Resultado> {
         return None;
     }
 
+    // Con el `=` adelante, lo primero que se prueba son las utilidades de
+    // desarrollo —`=uuid`, `=sha256 texto`, `=b64d …`, `=ts`, `=json …`,
+    // `=pass`—: si lo escrito arranca con uno de sus verbos, contesta eso. No
+    // chocan con una cuenta ni una conversión porque `=2+2` o `=3 m a cm` no
+    // empiezan con un verbo conocido, y caen al flujo de siempre de abajo. Sólo
+    // con `=` adelante: sin él, «uuid» es una búsqueda de aplicación.
+    if forzada {
+        if let Some(fila) = super::desarrollo::responder(consulta) {
+            return Some(fila);
+        }
+    }
+
     // Primero la conversión de unidades: «2 m a cm» también parsea como una
     // resta si se la mira sin las unidades, y la conversión es lo que se quiso
     // decir. Va **antes** que las zonas horarias porque `chrono-tz` acepta
@@ -92,6 +104,30 @@ fn copiable(titulo: String, id: String) -> Resultado {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn con_el_igual_adelante_las_utilidades_de_desarrollo_contestan() {
+        let fila = resolver("=uuid").expect("=uuid es una utilidad de desarrollo");
+        assert_eq!(fila.origen, Origen::Calculo);
+        assert_eq!(fila.titulo.len(), 36);
+        assert_eq!(
+            resolver("=sha256 abc").unwrap().titulo,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn sin_el_igual_una_utilidad_de_desarrollo_es_una_busqueda_normal() {
+        assert!(resolver("uuid").is_none());
+        assert!(resolver("sha256 abc").is_none());
+        assert!(resolver("pass").is_none());
+    }
+
+    #[test]
+    fn las_utilidades_de_desarrollo_no_tapan_cuentas_ni_conversiones() {
+        assert_eq!(resolver("=2+2").unwrap().titulo, "4");
+        assert_eq!(resolver("=3 m a cm").unwrap().titulo, "300 cm");
+    }
 
     #[test]
     fn una_sigla_de_zona_no_le_gana_a_la_conversion_de_unidades() {
