@@ -385,12 +385,13 @@ mod con_prefijos_cambiados {
     }
 }
 
-/// Que la ayuda de la ventana nombre todos los prefijos que existen.
+/// Que la ayuda de la ventana tenga un marcador por cada prefijo (#90).
 ///
-/// La ayuda vive en los catálogos de idioma y las letras en la tabla de acá:
-/// son dos listas, y las dos listas se separan. Agregar una letra y olvidarse
-/// de la ayuda no rompe nada —el prefijo anda igual— y por eso no se nota: sólo
-/// queda uno que nadie va a descubrir nunca, que es lo mismo que no tenerlo.
+/// La ayuda ya no lleva las letras escritas: es una plantilla con `{0}`..`{7}`
+/// que la ventana rellena con los prefijos **activos**. El riesgo cambió de
+/// lugar: ahora es agregar un prefijo y olvidarse de su casilla en la
+/// plantilla —el prefijo anda igual, pero nadie lo descubre— o dejar los dos
+/// idiomas con juegos de marcadores distintos.
 #[cfg(test)]
 mod ayuda {
     use super::*;
@@ -408,31 +409,49 @@ mod ayuda {
             .to_string()
     }
 
+    /// Cuántos prefijos hay: un marcador por cada uno.
+    fn cantidad_de_prefijos() -> usize {
+        Prefijos::por_defecto().de_un_caracter().len() + Prefijos::por_defecto().acotan().len()
+    }
+
     #[test]
-    fn la_ayuda_nombra_todas_las_letras_que_acotan() {
+    fn la_ayuda_tiene_un_marcador_por_cada_prefijo() {
         for idioma in ["es", "en"] {
             let ayuda = linea_de_la_ayuda(idioma);
 
-            for (letra, adonde) in Prefijos::por_defecto().acotan() {
-                assert!(
-                    ayuda.contains(&format!("{letra} ")),
-                    "{idioma}.yml no nombra «{letra} » ({adonde:?}): es un prefijo que nadie va a descubrir"
+            for n in 0..cantidad_de_prefijos() {
+                let marcador = format!("{{{n}}}");
+                assert_eq!(
+                    ayuda.matches(&marcador).count(),
+                    1,
+                    "{idioma}.yml debe tener exactamente un {marcador}: {ayuda}"
                 );
             }
         }
     }
 
     #[test]
-    fn y_tambien_los_de_un_caracter() {
+    fn la_ayuda_no_lleva_marcadores_de_mas() {
         for idioma in ["es", "en"] {
             let ayuda = linea_de_la_ayuda(idioma);
+            let sobrante = format!("{{{}}}", cantidad_de_prefijos());
 
-            for prefijo in Prefijos::por_defecto().de_un_caracter() {
-                assert!(
-                    ayuda.contains(prefijo),
-                    "{idioma}.yml no nombra «{prefijo}»"
-                );
-            }
+            assert!(
+                !ayuda.contains(&sobrante),
+                "{idioma}.yml tiene {sobrante}, que no corresponde a ningún prefijo"
+            );
         }
+    }
+
+    #[test]
+    fn los_dos_idiomas_tienen_los_mismos_marcadores() {
+        let marcadores = |idioma: &str| {
+            let ayuda = linea_de_la_ayuda(idioma);
+            (0..10)
+                .map(|n| ayuda.contains(&format!("{{{n}}}")))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(marcadores("es"), marcadores("en"));
     }
 }

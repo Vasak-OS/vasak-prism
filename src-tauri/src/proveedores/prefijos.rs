@@ -420,6 +420,36 @@ mod tests {
         }
     }
 
+    // --- El DTO para la interfaz (#90) -------------------------------------
+
+    #[test]
+    fn para_interfaz_lleva_cada_prefijo_a_su_clave_en_ingles() {
+        let ui = otro_juego().para_interfaz();
+
+        assert_eq!(ui.shell, '/');
+        assert_eq!(ui.web, '!');
+        assert_eq!(ui.emoji, ';');
+        assert_eq!(ui.apps, 'x');
+        // Las tres que cambian de nombre: archivos, ventanas y procesos.
+        assert_eq!(ui.files, 'y');
+        assert_eq!(ui.windows, 'z');
+        assert_eq!(ui.kill, '#');
+        assert_eq!(ui.snippets, '@');
+    }
+
+    #[test]
+    fn el_dto_serializa_con_las_claves_de_vasak_conf() {
+        let valor = serde_json::to_value(Prefijos::por_defecto().para_interfaz()).unwrap();
+
+        assert_eq!(
+            valor,
+            json!({
+                "shell": ">", "web": "?", "emoji": ":", "apps": "a",
+                "files": "f", "windows": "w", "kill": "!", "snippets": ";"
+            })
+        );
+    }
+
     // --- La regla de choque: `validar()` -----------------------------------
     //
     // Si `validar()` devolviera siempre `Ok`, todas las de «choca» fallan: es
