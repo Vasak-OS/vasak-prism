@@ -98,6 +98,11 @@ pub struct Estado {
     /// Si la configuración falta o choca, son los de fábrica (ver
     /// `proveedores::prefijos`).
     pub prefijos: crate::proveedores::prefijos::Prefijos,
+    /// Los buscadores web del usuario, leídos de `vasak.conf` una vez al
+    /// arrancar. Como los prefijos: un cambio desde Ajustes vale en la sesión
+    /// siguiente. Si la configuración falta o está mal, son los de fábrica (ver
+    /// `proveedores::web`).
+    pub buscadores: crate::proveedores::web::Buscadores,
     /// Los fragmentos de texto del usuario, leídos de `vasak.conf` una vez al
     /// arrancar. Como los prefijos: un cambio desde Ajustes vale en la sesión
     /// siguiente. Si la configuración falta o está mal, la lista queda vacía
@@ -180,7 +185,9 @@ pub fn buscar(estado: State<'_, Estado>, consulta: String, limite: Option<usize>
 
     // Un prefijo manda: es una elección explícita de quien escribe, y mezclar
     // aplicaciones ahí abajo sería ruido.
-    if let Some(filas) = crate::proveedores::por_prefijo(&estado.prefijos, &consulta, limite) {
+    if let Some(filas) =
+        crate::proveedores::por_prefijo(&estado.prefijos, &estado.buscadores, &consulta, limite)
+    {
         return sin_fijar(filas);
     }
 

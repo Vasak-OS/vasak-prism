@@ -145,8 +145,14 @@ pub fn repartir<'a>(prefijos: &Prefijos, consulta: &'a str) -> Reparto<'a> {
 /// sistema —recorre `/proc`— y necesita la caché que vive en el estado, así que
 /// lo atiende `comandos::buscar` antes de llegar a esta función. Los tres de
 /// acá son puros y no tocan nada, que es lo que les permite contestar sin
-/// estado.
-pub fn por_prefijo(prefijos: &Prefijos, consulta: &str, limite: usize) -> Option<Vec<Resultado>> {
+/// estado — salvo que la web recibe los buscadores por parámetro (#81), leídos
+/// del estado como los prefijos, que es lo que le permite seguir siendo pura.
+pub fn por_prefijo(
+    prefijos: &Prefijos,
+    buscadores: &web::Buscadores,
+    consulta: &str,
+    limite: usize,
+) -> Option<Vec<Resultado>> {
     let consulta = consulta.trim_start();
     let mut caracteres = consulta.chars();
     let prefijo = caracteres.next()?.to_ascii_lowercase();
@@ -155,7 +161,7 @@ pub fn por_prefijo(prefijos: &Prefijos, consulta: &str, limite: usize) -> Option
     if prefijo == prefijos.shell.to_ascii_lowercase() {
         Some(shell::buscar(resto))
     } else if prefijo == prefijos.web.to_ascii_lowercase() {
-        Some(web::buscar(resto))
+        Some(web::buscar(buscadores, resto))
     } else if prefijo == prefijos.emoji.to_ascii_lowercase() {
         Some(emoji::buscar(resto, limite))
     } else {
@@ -296,6 +302,13 @@ mod tests {
 mod con_prefijos_cambiados {
     use super::*;
     use crate::catalogo::aplicacion::Origen;
+
+    /// `por_prefijo` con los buscadores de fábrica, para que estas pruebas de la
+    /// gramática de prefijos no repitan el juego de buscadores en cada línea. Las
+    /// pruebas con buscadores configurados viven en `web.rs`.
+    fn por_prefijo(prefijos: &Prefijos, consulta: &str, limite: usize) -> Option<Vec<Resultado>> {
+        super::por_prefijo(prefijos, &web::Buscadores::por_defecto(), consulta, limite)
+    }
 
     fn con_shell(c: char) -> Prefijos {
         Prefijos {
