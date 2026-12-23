@@ -606,7 +606,7 @@ mod tests {
 
     #[test]
     fn sin_ruta_el_nombre_es_el_primer_argumento_tal_cual() {
-        assert_eq!(nombre_de_proceso(b"htop\0-d\05\0", "htop"), "htop");
+        assert_eq!(nombre_de_proceso(b"htop\0-d\x005\0", "htop"), "htop");
     }
 
     #[test]
