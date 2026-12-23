@@ -245,16 +245,45 @@ fn lista_desde_objeto(searchers: &Value) -> Vec<Buscador> {
             eprintln!("[vasak-prism] el bang «{bang}» tiene un espacio y no se podría escribir: lo salteo");
             continue;
         }
+        // Dos bangs que sólo difieren en mayúsculas chocan: `buscador` y el
+        // `default` resuelven sin distinguir mayúsculas, así que el segundo
+        // quedaría inalcanzable —toda búsqueda caería en el primero—. Se saltea
+        // el que llega después (el orden es estable: la lista viene ordenada).
+        if lista
+            .iter()
+            .any(|b: &Buscador| b.bang.eq_ignore_ascii_case(bang))
+        {
+            eprintln!(
+                "[vasak-prism] el bang «{bang}» choca con otro ya cargado sin distinguir mayúsculas: lo salteo"
+            );
+            continue;
+        }
         let Some(campos) = valor.as_object() else {
             eprintln!("[vasak-prism] el buscador «{bang}» no es un objeto: lo salteo");
             continue;
         };
-        let Some(url) = campos.get("url").and_then(|u| u.as_str()) else {
+        let Some(url) = campos.get("url").and_then(|u| u.as_str()).map(str::trim) else {
             eprintln!("[vasak-prism] el buscador «{bang}» no tiene una «url»: lo salteo");
             continue;
         };
-        if url.trim().is_empty() {
+        if url.is_empty() {
             eprintln!("[vasak-prism] el buscador «{bang}» tiene la «url» vacía: lo salteo");
+            continue;
+        }
+        // Tiene que ser una URL http(s): la fila termina en `xdg-open`, y una
+        // `url` con otro esquema —`file:`, `javascript:`, `data:`— abriría algo
+        // que no es una búsqueda web. Un valor malformado que pase esto no es más
+        // que una búsqueda que no abre; lo que esta guarda corta es el esquema, no
+        // la sintaxis. Si el buscador malo era el único, saltearlo deja la lista
+        // vacía y vuelve a valer la caída a fábrica.
+        let esquema_http = {
+            let bajo = url.to_ascii_lowercase();
+            bajo.starts_with("http://") || bajo.starts_with("https://")
+        };
+        if !esquema_http {
+            eprintln!(
+                "[vasak-prism] el buscador «{bang}» tiene una «url» que no es http(s): lo salteo"
+            );
             continue;
         }
         let nombre = campos
@@ -298,7 +327,7 @@ fn resolver_defecto(valor: Option<&Value>, lista: &[Buscador]) -> String {
 
     lista
         .iter()
-        .find(|b| b.bang == DEFECTO_DE_FABRICA)
+        .find(|b| b.bang.eq_ignore_ascii_case(DEFECTO_DE_FABRICA))
         .map(|b| b.bang.clone())
         .unwrap_or_else(|| lista[0].bang.clone())
 }
@@ -309,9 +338,10 @@ fn resolver_defecto(valor: Option<&Value>, lista: &[Buscador]) -> String {
 /// dependencia más en el arranque de un lanzador. Lo que no se toca es lo que
 /// el estándar llama «sin reservar»; todo lo demás va en porcentaje, que es lo
 /// seguro. Sin esto, buscar `a & b` corta la consulta en el `&` y el sitio
-/// recibe otra cosa. El espacio va como `+`, que es lo que esperan los
-/// buscadores en la parte de la consulta: por eso el marcador `%s` se pensó para
-/// ir en la consulta de la URL y no en la ruta.
+/// recibe otra cosa. El espacio va como `%20` y no como `+`: `+` significa
+/// espacio sólo en la parte de la consulta de una URL, y como el marcador `%s`
+/// puede ir también en la ruta —`…/wiki/%s`—, donde `+` es un `+` literal, se usa
+/// `%20`, que vale espacio en las dos partes y lo aceptan los buscadores igual.
 pub fn codificar(texto: &str) -> String {
     let mut salida = String::with_capacity(texto.len());
 
@@ -320,7 +350,7 @@ pub fn codificar(texto: &str) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 salida.push(*byte as char)
             }
-            b' ' => salida.push('+'),
+            b' ' => salida.push_str("%20"),
             otro => salida.push_str(&format!("%{otro:02X}")),
         }
     }
@@ -476,7 +506,7 @@ mod tests {
 
     #[test]
     fn codificar_escapa_los_reservados_y_el_espacio_va_como_mas() {
-        assert_eq!(codificar("a b"), "a+b");
+        assert_eq!(codificar("a b"), "a%20b");
         assert_eq!(codificar("a&b"), "a%26b");
         assert_eq!(codificar("1+1"), "1%2B1");
         assert_eq!(codificar("100%"), "100%25");
@@ -494,7 +524,7 @@ mod tests {
     fn el_marcador_se_reemplaza_en_medio_de_la_url() {
         assert_eq!(
             armar_url("https://e.com/s/%s/ver", "a b"),
-            "https://e.com/s/a+b/ver"
+            "https://e.com/s/a%20b/ver"
         );
     }
 
@@ -518,7 +548,7 @@ mod tests {
     fn sin_marcador_la_consulta_se_pega_al_final() {
         assert_eq!(
             armar_url("https://e.com/?q=", "a b"),
-            "https://e.com/?q=a+b"
+            "https://e.com/?q=a%20b"
         );
     }
 
@@ -569,7 +599,7 @@ mod tests {
     fn lo_escrito_sin_bang_va_a_duckduckgo_de_fabrica() {
         let filas = buscar(&Buscadores::por_defecto(), "gatos negros");
         assert_eq!(filas.len(), 1);
-        assert_eq!(filas[0].id, "https://duckduckgo.com/?q=gatos+negros");
+        assert_eq!(filas[0].id, "https://duckduckgo.com/?q=gatos%20negros");
         assert_eq!(filas[0].titulo, "gatos negros");
         assert!(matches!(filas[0].origen, Origen::Web));
     }
@@ -594,7 +624,7 @@ mod tests {
         }));
         let filas = buscar(&b, "!mapa plaza mayor");
         assert_eq!(filas.len(), 1);
-        assert_eq!(filas[0].id, "https://m.example/buscar/plaza+mayor/vista");
+        assert_eq!(filas[0].id, "https://m.example/buscar/plaza%20mayor/vista");
         assert_eq!(filas[0].titulo, "plaza mayor");
         assert_eq!(filas[0].subtitulo_dato.as_deref(), Some("Mapas"));
         assert!(matches!(filas[0].origen, Origen::Web));
@@ -811,6 +841,91 @@ mod tests {
         }
     }
 
+    // --- esquema, choque de mayúsculas y fallback a ddg --------------------
+
+    #[test]
+    fn codificar_no_deja_ningun_mas_donde_habia_un_espacio() {
+        assert_eq!(codificar("a & b"), "a%20%26%20b");
+        assert!(!codificar("hola mundo cruel").contains('+'));
+    }
+
+    #[test]
+    fn un_buscador_con_esquema_que_no_es_http_se_saltea() {
+        for malo in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,hola",
+            "ftp://x/%s",
+            "//x.example/%s",
+            "x.example/%s",
+        ] {
+            let b = de_conf(json!({ "searchers": {
+                "malo": { "url": malo },
+                "bueno": { "url": "https://ok/%s" }
+            }}));
+            assert_eq!(bangs(&b), vec!["bueno"], "no se salteó {malo}");
+        }
+    }
+
+    #[test]
+    fn http_y_https_quedan_sin_distinguir_mayusculas_ni_espacios() {
+        let b = de_conf(json!({ "searchers": {
+            "a": { "url": "http://a/%s" },
+            "b": { "url": "HTTPS://b/%s" },
+            "c": { "url": "  https://c/%s  " }
+        }}));
+        assert_eq!(bangs(&b), vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn la_url_se_guarda_recortada() {
+        let b = de_conf(json!({ "searchers": { "c": { "url": "  https://c/%s \n" } } }));
+        assert_eq!(b.lista()[0].url, "https://c/%s");
+        assert_eq!(buscar(&b, "!c x")[0].id, "https://c/x");
+    }
+
+    #[test]
+    fn si_el_unico_buscador_tiene_esquema_malo_cae_a_los_de_fabrica() {
+        let b = de_conf(json!({ "searchers": { "m": { "url": "file:///etc/passwd" } } }));
+        assert_eq!(b, Buscadores::por_defecto());
+    }
+
+    #[test]
+    fn dos_bangs_que_difieren_en_mayusculas_dejan_uno_solo() {
+        let b = de_conf(json!({ "searchers": {
+            "G": { "name": "Primero", "url": "https://a/%s" },
+            "g": { "name": "Segundo", "url": "https://b/%s" }
+        }}));
+        // Ordenados, «G» va antes que «g»: se queda el primero.
+        assert_eq!(bangs(&b), vec!["G"]);
+        for escrito in ["!g x", "!G x"] {
+            let filas = buscar(&b, escrito);
+            assert_eq!(filas.len(), 1);
+            assert_eq!(filas[0].id, "https://a/x");
+        }
+        assert_eq!(buscar(&b, "x")[0].id, "https://a/x");
+    }
+
+    #[test]
+    fn el_choque_de_mayusculas_no_afecta_a_los_demas_buscadores() {
+        let b = de_conf(json!({ "searchers": {
+            "G": { "url": "https://a/%s" },
+            "g": { "url": "https://b/%s" },
+            "otro": { "url": "https://o/%s" }
+        }}));
+        assert_eq!(bangs(&b), vec!["G", "otro"]);
+    }
+
+    #[test]
+    fn sin_default_un_ddg_con_otras_mayusculas_es_el_defecto() {
+        let b = de_conf(json!({ "searchers": {
+            "alfa": { "url": "https://a/%s" },
+            "ddG": { "url": "https://d/%s" }
+        }}));
+        assert_eq!(b.bang_por_defecto(), "ddG");
+        assert_eq!(buscar(&b, "hola")[0].id, "https://d/hola");
+    }
+
     // --- tolerancia a entradas malas ---------------------------------------
 
     #[test]
@@ -911,6 +1026,6 @@ mod tests {
         );
         let b = desde_ruta(&t.0);
         assert_eq!(bangs(&b), vec!["mapa"]);
-        assert_eq!(buscar(&b, "a b")[0].id, "https://m/a+b/x");
+        assert_eq!(buscar(&b, "a b")[0].id, "https://m/a%20b/x");
     }
 }
