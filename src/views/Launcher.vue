@@ -276,7 +276,10 @@ function onKey(event: KeyboardEvent) {
 	// `preventDefault` por si el WebView quisiera hacer algo con la combinación.
 	if ((event.ctrlKey || event.metaKey) && (event.key === 'p' || event.key === 'P')) {
 		event.preventDefault();
-		togglePin(selected.value);
+		// `onKey` es sincrónico, así que la promesa se suelta a propósito:
+		// `togglePin` ya atrapa y registra lo suyo, el `.catch` es sólo para no
+		// dejar una promesa colgada (como el `invoke(...).catch` del marco).
+		togglePin(selected.value).catch(() => {});
 		return;
 	}
 
