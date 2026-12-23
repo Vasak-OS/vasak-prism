@@ -746,4 +746,153 @@ mod tests {
             Err("lanzador.cierreYaNoExiste".to_string())
         );
     }
+
+    fn fila(id: &str, accion: Option<&str>, titulo: &str, puntaje: f64) -> Resultado {
+        Resultado {
+            id: id.to_string(),
+            accion: accion.map(str::to_string),
+            titulo: titulo.to_string(),
+            subtitulo: None,
+            subtitulo_dato: None,
+            icono: None,
+            puntaje,
+            origen: crate::catalogo::aplicacion::Origen::Aplicacion,
+        }
+    }
+
+    fn fijados(claves: &[&str]) -> HashSet<String> {
+        claves.iter().map(|c| c.to_string()).collect()
+    }
+
+    fn ids(filas: &[FilaUi]) -> Vec<&str> {
+        filas.iter().map(|f| f.resultado.id.as_str()).collect()
+    }
+
+    #[test]
+    fn lo_fijado_va_primero_aunque_su_texto_coincida_menos() {
+        let filas = vec![
+            fila("a.desktop", None, "A", 500.0),
+            fila("b.desktop", None, "B", 1.0),
+        ];
+
+        let salida = rankear(filas, None, &fijados(&["b.desktop"]), 10);
+
+        assert_eq!(ids(&salida), ["b.desktop", "a.desktop"]);
+        assert!(salida[0].fijado);
+        assert!(!salida[1].fijado);
+    }
+
+    #[test]
+    fn entre_dos_fijadas_va_primero_la_de_mayor_puntaje() {
+        let filas = vec![
+            fila("a.desktop", None, "A", 5.0),
+            fila("b.desktop", None, "B", 50.0),
+            fila("c.desktop", None, "C", 500.0),
+        ];
+
+        let salida = rankear(filas, None, &fijados(&["a.desktop", "b.desktop"]), 10);
+
+        assert_eq!(ids(&salida), ["b.desktop", "a.desktop", "c.desktop"]);
+    }
+
+    #[test]
+    fn la_cuenta_va_adelante_de_todo_incluso_de_lo_fijado() {
+        let filas = vec![fila("a.desktop", None, "A", 1.0)];
+        let cuenta = fila("4", None, "4", 1000.0);
+
+        let salida = rankear(filas, Some(cuenta), &fijados(&["a.desktop", "4"]), 10);
+
+        assert_eq!(ids(&salida), ["4", "a.desktop"]);
+        assert!(salida[1].fijado);
+    }
+
+    #[test]
+    fn la_cuenta_no_figura_como_fijada() {
+        let cuenta = fila("4", None, "4", 1000.0);
+
+        let salida = rankear(Vec::new(), Some(cuenta), &HashSet::new(), 10);
+
+        assert_eq!(salida.len(), 1);
+        assert!(!salida[0].fijado);
+    }
+
+    #[test]
+    fn fijar_la_accion_no_marca_la_aplicacion() {
+        let filas = vec![
+            fila("firefox.desktop", None, "Firefox", 100.0),
+            fila("firefox.desktop", Some("privada"), "Ventana privada", 10.0),
+        ];
+
+        let salida = rankear(filas, None, &fijados(&["firefox.desktop#privada"]), 10);
+
+        assert_eq!(salida[0].resultado.accion.as_deref(), Some("privada"));
+        assert!(salida[0].fijado);
+        assert_eq!(salida[1].resultado.accion, None);
+        assert!(!salida[1].fijado);
+    }
+
+    #[test]
+    fn fijar_la_aplicacion_no_marca_su_accion() {
+        let filas = vec![
+            fila("firefox.desktop", Some("privada"), "Ventana privada", 100.0),
+            fila("firefox.desktop", None, "Firefox", 10.0),
+        ];
+
+        let salida = rankear(filas, None, &fijados(&["firefox.desktop"]), 10);
+
+        assert_eq!(salida[0].resultado.accion, None);
+        assert!(salida[0].fijado);
+        assert!(!salida[1].fijado);
+    }
+
+    #[test]
+    fn sin_fijados_se_ordena_por_puntaje_y_desempata_por_titulo() {
+        let filas = vec![
+            fila("z.desktop", None, "Zeta", 10.0),
+            fila("b.desktop", None, "Beta", 10.0),
+            fila("m.desktop", None, "Mayor", 99.0),
+        ];
+
+        let salida = rankear(filas, None, &HashSet::new(), 10);
+
+        assert_eq!(ids(&salida), ["m.desktop", "b.desktop", "z.desktop"]);
+        assert!(salida.iter().all(|f| !f.fijado));
+    }
+
+    #[test]
+    fn el_limite_recorta_despues_de_ordenar() {
+        let filas = vec![
+            fila("a.desktop", None, "A", 1.0),
+            fila("b.desktop", None, "B", 2.0),
+            fila("c.desktop", None, "C", 3.0),
+        ];
+
+        let salida = rankear(filas, None, &fijados(&["a.desktop"]), 2);
+
+        assert_eq!(ids(&salida), ["a.desktop", "c.desktop"]);
+    }
+
+    #[test]
+    fn una_fila_serializa_el_resultado_y_fijado_al_mismo_nivel() {
+        let salida = rankear(
+            vec![fila("a.desktop", None, "A", 1.0)],
+            None,
+            &fijados(&["a.desktop"]),
+            10,
+        );
+
+        let json = serde_json::to_value(&salida[0]).unwrap();
+
+        assert_eq!(json["id"], "a.desktop");
+        assert_eq!(json["fijado"], true);
+        assert!(json.get("resultado").is_none());
+    }
+
+    #[test]
+    fn sin_fijar_marca_todas_como_no_fijadas() {
+        let salida = sin_fijar(vec![fila("a", None, "A", 1.0), fila("b", None, "B", 1.0)]);
+
+        assert_eq!(salida.len(), 2);
+        assert!(salida.iter().all(|f| !f.fijado));
+    }
 }

@@ -76,7 +76,10 @@ function withViewportOf(rows: number) {
 }
 
 function mountList(results: Resultado[]) {
-	mounted = mount(ResultList, { props: { results: results, selected: 0 } });
+	// `selected: -1`: ninguna fila queda marcada. La marcada ofrece el pin, y su
+	// estrella es un icono más pedido al tema; esta prueba mide los iconos de las
+	// aplicaciones, no el del botón de fijar (ése tiene su prueba en pin.test.ts).
+	mounted = mount(ResultList, { props: { results: results, selected: -1 } });
 	return mounted;
 }
 

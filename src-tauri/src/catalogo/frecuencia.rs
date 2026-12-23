@@ -410,4 +410,116 @@ mod tests {
         assert_eq!(con_uso(100.0, 5.0), con_uso(100.0, 1.0));
         assert_eq!(con_uso(100.0, -3.0), 100.0);
     }
+
+    /// Una ruta única en el directorio temporal, que se borra al soltarla.
+    struct BaseTemporal(PathBuf);
+
+    impl BaseTemporal {
+        fn nueva(nombre: &str) -> Self {
+            let ruta = std::env::temp_dir().join(format!(
+                "vasak-prism-{nombre}-{}-{}",
+                std::process::id(),
+                ahora()
+            ));
+            let _ = std::fs::remove_dir_all(&ruta);
+            Self(ruta.join("uso.db"))
+        }
+    }
+
+    impl Drop for BaseTemporal {
+        fn drop(&mut self) {
+            if let Some(directorio) = self.0.parent() {
+                let _ = std::fs::remove_dir_all(directorio);
+            }
+        }
+    }
+
+    #[test]
+    fn lo_fijado_sobrevive_a_cerrar_y_reabrir_la_base() {
+        let base = BaseTemporal::nueva("fijar");
+        let clave = clave("firefox.desktop", None);
+
+        {
+            let uso = Uso::abrir(&base.0).unwrap();
+            assert!(!uso.esta_fijado(&clave));
+            uso.fijar(&clave).unwrap();
+        }
+
+        let reabierto = Uso::abrir(&base.0).unwrap();
+        assert!(reabierto.esta_fijado(&clave));
+        assert!(reabierto.fijados().contains(&clave));
+    }
+
+    #[test]
+    fn lo_soltado_no_vuelve_al_reabrir_la_base() {
+        let base = BaseTemporal::nueva("soltar");
+        let clave = clave("firefox.desktop", Some("ventana-privada"));
+
+        {
+            let uso = Uso::abrir(&base.0).unwrap();
+            uso.fijar(&clave).unwrap();
+        }
+        {
+            let uso = Uso::abrir(&base.0).unwrap();
+            assert!(uso.esta_fijado(&clave));
+            uso.soltar(&clave).unwrap();
+        }
+
+        let reabierto = Uso::abrir(&base.0).unwrap();
+        assert!(!reabierto.esta_fijado(&clave));
+        assert!(reabierto.fijados().is_empty());
+    }
+
+    #[test]
+    fn fijar_dos_veces_lo_mismo_deja_una_sola_clave() {
+        let uso = Uso::en_memoria().unwrap();
+        uso.fijar("firefox.desktop").unwrap();
+        uso.fijar("firefox.desktop").unwrap();
+
+        assert_eq!(uso.fijados().len(), 1);
+    }
+
+    #[test]
+    fn soltar_lo_que_no_estaba_fijado_no_es_un_error() {
+        let uso = Uso::en_memoria().unwrap();
+        assert!(uso.soltar("nunca-fijado.desktop").is_ok());
+        assert!(uso.fijados().is_empty());
+    }
+
+    #[test]
+    fn soltar_una_clave_no_suelta_las_demas() {
+        let uso = Uso::en_memoria().unwrap();
+        uso.fijar("a.desktop").unwrap();
+        uso.fijar("b.desktop").unwrap();
+        uso.soltar("a.desktop").unwrap();
+
+        assert!(!uso.esta_fijado("a.desktop"));
+        assert!(uso.esta_fijado("b.desktop"));
+    }
+
+    #[test]
+    fn fijar_la_accion_no_fija_la_aplicacion() {
+        let uso = Uso::en_memoria().unwrap();
+        uso.fijar(&clave("firefox.desktop", Some("privada")))
+            .unwrap();
+
+        assert!(uso.esta_fijado(&clave("firefox.desktop", Some("privada"))));
+        assert!(!uso.esta_fijado(&clave("firefox.desktop", None)));
+    }
+
+    #[test]
+    fn lo_no_fijado_conserva_su_puntaje() {
+        assert_eq!(con_fijado(42.5, false), 42.5);
+    }
+
+    #[test]
+    fn lo_fijado_le_gana_al_maximo_que_da_la_frecuencia() {
+        let mas_usado = con_uso(100.0, 1.0);
+        assert!(con_fijado(1.0, true) > con_fijado(mas_usado, false));
+    }
+
+    #[test]
+    fn entre_dos_fijados_se_conserva_el_orden_por_puntaje() {
+        assert!(con_fijado(10.0, true) < con_fijado(20.0, true));
+    }
 }
