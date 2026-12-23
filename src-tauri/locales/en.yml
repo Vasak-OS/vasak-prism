@@ -14,7 +14,7 @@ lanzador:
   jsonInvalido: "Invalid JSON: {0}"
   base64Invalido: Invalid base64
   urlInvalido: Invalid URL
-  passwordCorto: "Too short: needs at least {0} characters for those classes"
+  claveCorta: "Too short: needs at least {0} characters for those classes"
   tsInvalido: Not an epoch or a date
   cotizacionDel: "Rate from {0}"
   horaEn: "Time in {0}"

@@ -493,7 +493,7 @@ fn fila_password(arg: &str) -> Resultado {
     if longitud < clases_pedidas {
         return copiable(
             longitud.to_string(),
-            "lanzador.passwordCorto",
+            "lanzador.claveCorta",
             Some(clases_pedidas.to_string()),
             ICONO_ERROR,
         );
@@ -844,9 +844,9 @@ mod tests {
         assert_eq!(responder("pass").unwrap().titulo.chars().count(), 20);
         assert_eq!(responder("pass 12").unwrap().titulo.chars().count(), 12);
         // 0 se acota a 1, que no alcanza para las cuatro clases por defecto: la
-        // fila es de error (`passwordCorto`), no una contraseña incompleta.
+        // fila es de error (`claveCorta`), no una contraseña incompleta.
         let cero = responder("pass 0").unwrap();
-        assert_eq!(cero.subtitulo.as_deref(), Some("lanzador.passwordCorto"));
+        assert_eq!(cero.subtitulo.as_deref(), Some("lanzador.claveCorta"));
         assert_eq!(cero.titulo, "1");
         assert_eq!(responder("pass 9999").unwrap().titulo.chars().count(), 256);
         let digitos = responder("password 8 d").unwrap().titulo;
@@ -863,7 +863,7 @@ mod tests {
     #[test]
     fn una_password_mas_corta_que_las_clases_pedidas_se_rechaza() {
         let fila = responder("pass 2 luds").unwrap();
-        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.passwordCorto"));
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.claveCorta"));
         assert_eq!(fila.subtitulo_dato, Some("4".to_string()));
     }
 
