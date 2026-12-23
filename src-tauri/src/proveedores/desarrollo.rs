@@ -489,10 +489,14 @@ fn fila_password(arg: &str) -> Resultado {
     // inválida en vez de entregar en silencio una contraseña a la que le faltan
     // clases: `=pass 2 luds` no puede llevar las cuatro. El dispatcher es el que
     // decide esto; `generar_password` sigue siendo un bloque puro sin opinión.
+    // Como las demás filas de error (base64/URL/JSON), lo que se copia es lo que
+    // se escribió (`arg`), no el largo ya acotado, para poder corregirlo en el
+    // lugar.
     let clases_pedidas = clases.grupos().len();
     if longitud < clases_pedidas {
-        return copiable(
+        return copiable_con_id(
             longitud.to_string(),
+            arg.to_string(),
             "lanzador.claveCorta",
             Some(clases_pedidas.to_string()),
             ICONO_ERROR,
@@ -848,6 +852,8 @@ mod tests {
         let cero = responder("pass 0").unwrap();
         assert_eq!(cero.subtitulo.as_deref(), Some("lanzador.claveCorta"));
         assert_eq!(cero.titulo, "1");
+        // Lo que se copia es lo escrito, no el largo acotado.
+        assert_eq!(cero.id, "0");
         assert_eq!(responder("pass 9999").unwrap().titulo.chars().count(), 256);
         let digitos = responder("password 8 d").unwrap().titulo;
         assert_eq!(digitos.chars().count(), 8);
@@ -865,6 +871,8 @@ mod tests {
         let fila = responder("pass 2 luds").unwrap();
         assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.claveCorta"));
         assert_eq!(fila.subtitulo_dato, Some("4".to_string()));
+        assert_eq!(fila.titulo, "2");
+        assert_eq!(fila.id, "2 luds");
     }
 
     #[test]
