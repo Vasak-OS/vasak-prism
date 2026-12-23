@@ -896,4 +896,58 @@ mod tests {
         assert_eq!(salida.len(), 2);
         assert!(salida.iter().all(|f| !f.fijado));
     }
+
+    #[test]
+    fn sin_registro_de_uso_no_se_puede_fijar_ni_soltar() {
+        let fijar = con_registro(None, |uso| uso.fijar("x"));
+        let soltar = con_registro(None, |uso| uso.soltar("x"));
+
+        assert_eq!(fijar, Err("lanzador.sinRegistroUso".to_string()));
+        assert_eq!(soltar, Err("lanzador.sinRegistroUso".to_string()));
+    }
+
+    #[test]
+    fn con_registro_fija_y_la_clave_queda_fijada() {
+        let registro = Mutex::new(frecuencia::Uso::en_memoria().unwrap());
+
+        assert_eq!(con_registro(Some(&registro), |uso| uso.fijar("x")), Ok(()));
+
+        assert!(registro.lock().unwrap().esta_fijado("x"));
+    }
+
+    #[test]
+    fn con_registro_suelta_y_la_clave_deja_de_estar_fijada() {
+        let registro = Mutex::new(frecuencia::Uso::en_memoria().unwrap());
+        registro.lock().unwrap().fijar("x").unwrap();
+
+        assert_eq!(con_registro(Some(&registro), |uso| uso.soltar("x")), Ok(()));
+
+        assert!(!registro.lock().unwrap().esta_fijado("x"));
+    }
+
+    #[test]
+    fn con_registro_propaga_el_error_del_cierre_tal_cual() {
+        let registro = Mutex::new(frecuencia::Uso::en_memoria().unwrap());
+
+        let salida = con_registro(Some(&registro), |_| Err("falló la base".to_string()));
+
+        assert_eq!(salida, Err("falló la base".to_string()));
+    }
+
+    #[test]
+    fn con_registro_sigue_andando_si_otro_hilo_dejó_el_candado_envenenado() {
+        let registro = std::sync::Arc::new(Mutex::new(frecuencia::Uso::en_memoria().unwrap()));
+        let otro = registro.clone();
+        let _ = std::thread::spawn(move || {
+            let _guardado = otro.lock().unwrap();
+            panic!("se cae con el candado tomado");
+        })
+        .join();
+
+        assert_eq!(con_registro(Some(&registro), |uso| uso.fijar("x")), Ok(()));
+        assert!(registro
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .esta_fijado("x"));
+    }
 }
