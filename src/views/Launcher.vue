@@ -141,6 +141,49 @@ function move(step: number) {
 	selected.value = (selected.value + step + count) % count;
 }
 
+/**
+ * Completa el campo con la sugerencia de un bang a medias (#90), sin ejecutar
+ * nada. La sugerencia es el texto de adentro del buscador web —un bang como
+ * «!w »—, sin el prefijo de ruteo con que se llegó. Reemplazar el campo entero
+ * por ella lo perdería, y la próxima búsqueda iría a otro proveedor (con el `?`
+ * remapeado, a cualquiera); por eso se antepone el prefijo web activo para que
+ * el reemplazo siga enrutando a la web.
+ */
+async function completar(result: Resultado) {
+	cancelConfirm();
+	query.value = (prefijos.value?.web ?? '') + result.id;
+	field.value?.focus();
+	await runQuery(query.value);
+}
+
+/**
+ * Qué hacer con un fallo al ejecutar la fila, y si por eso la ventana tiene que
+ * quedar abierta.
+ *
+ * Un proceso o una acción de sistema que falló se lo dice al usuario y la
+ * ventana queda abierta: un «no tenés permiso», un «ya no existe» o un apagado
+ * que polkit negó, escondidos sin dejar rastro, parecen que se cumplieron
+ * (decisión 2: nunca roto). El backend manda una clave de i18n. Pero sólo si
+ * nadie se movió mientras tanto: un rechazo que llega después de que el usuario
+ * escribió o eligió otra fila no pisa lo que hay ahora.
+ *
+ * El resto se esconde igual: dejar la ventana abierta parece que no se apretó
+ * nada. Lo que falló va al diario, pero por `origen` y no por `id`: en un emoji,
+ * un cálculo o un fragmento el `id` es el texto que se iba a copiar —y un
+ * fragmento puede llevar algo privado—, no un dato de diagnóstico.
+ */
+function manejarFallo(result: Resultado, gen: number, error: unknown): boolean {
+	if (result.origen !== 'proceso' && result.origen !== 'sistema') {
+		console.error('No se pudo abrir', result.origen, error);
+		return false;
+	}
+	if (gen === actionGen) {
+		actionError.value = mensajeDeError(error);
+		if (result.origen === 'proceso') confirming.value = null;
+	}
+	return true;
+}
+
 async function choose(index: number) {
 	const result = results.value[index];
 	if (!result) return;
@@ -149,15 +192,7 @@ async function choose(index: number) {
 	// para cuando lo escrito todavía no alcanza —un bang a medias— y ofrecerle a
 	// alguien que siga escribiendo es más útil que no ofrecerle nada.
 	if (result.origen === 'completar') {
-		cancelConfirm();
-		// La sugerencia es el texto de adentro del buscador web —un bang como
-		// «!w »—, sin el prefijo de ruteo con que se llegó. Reemplazar el campo
-		// entero por ella lo perdería, y la próxima búsqueda iría a otro proveedor
-		// (con el `?` remapeado, a cualquiera); por eso se antepone el prefijo web
-		// activo para que el reemplazo siga enrutando a la web (#90).
-		query.value = (prefijos.value?.web ?? '') + result.id;
-		field.value?.focus();
-		await runQuery(query.value);
+		await completar(result);
 		return;
 	}
 
@@ -182,37 +217,17 @@ async function choose(index: number) {
 		if (killPending) return;
 		killPending = true;
 	}
+	// Cada acción de sistema abre su propia generación: dos seguidas, sin
+	// escribir en el medio, compartirían el número y el rechazo tardío de la
+	// primera podría pisar el error de la segunda. El proceso ya la sube en su
+	// confirmación; las demás acciones no la necesitan porque no muestran error.
+	if (result.origen === 'sistema') actionGen++;
 	const gen = actionGen;
 
 	try {
 		await chooseInBackend(result);
 	} catch (error) {
-		// Un proceso que no se pudo cerrar se lo dice al usuario y la ventana
-		// queda abierta: un «no tenés permiso» o un «ya no existe» que se esconde
-		// sin dejar rastro parece que se cerró (decisión 2: nunca roto). El
-		// backend manda una clave de i18n como mensaje. Pero sólo si nadie se
-		// movió mientras tanto: un rechazo que llega después de que el usuario
-		// escribió o confirmó otra fila no tiene que pisar lo que hay ahora.
-		// Un proceso o una acción de sistema que falló se lo dice al usuario y la
-		// ventana queda abierta: un «no tenés permiso», un «ya no existe» o un
-		// apagado que polkit negó, escondidos sin dejar rastro, parecen que se
-		// cumplieron (decisión 2: nunca roto). El backend manda una clave de
-		// i18n. Sólo si nadie se movió mientras tanto: un rechazo que llega
-		// después de que el usuario escribió o eligió otra fila no pisa lo que
-		// hay ahora.
-		if (result.origen === 'proceso' || result.origen === 'sistema') {
-			if (gen === actionGen) {
-				actionError.value = mensajeDeError(error);
-				if (result.origen === 'proceso') confirming.value = null;
-			}
-			return;
-		}
-		// El resto se esconde igual: dejar la ventana abierta con la consulta
-		// puesta parece que no se apretó nada, y a esta altura ya se mira otra
-		// cosa. Lo que falló va al diario, pero por `origen` y no por `id`: en un
-		// emoji, un cálculo o un fragmento el `id` es el texto que se iba a copiar
-		// —y un fragmento puede llevar algo privado—, no un dato de diagnóstico.
-		console.error('No se pudo abrir', result.origen, error);
+		if (manejarFallo(result, gen, error)) return;
 	} finally {
 		if (result.origen === 'proceso') killPending = false;
 	}

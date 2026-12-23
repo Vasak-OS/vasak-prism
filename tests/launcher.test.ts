@@ -690,6 +690,42 @@ describe('el teclado', () => {
 
 			expect(view?.find('[role="alert"]').exists()).toBe(false);
 		});
+
+		test('el rechazo tardío de una acción anterior no pisa el error de la siguiente', async () => {
+			const rechazos = new Map<string, (e: Error) => void>();
+			contestar(
+				'ejecutar_accion_sistema',
+				(args) =>
+					new Promise<undefined>((_, no) => {
+						rechazos.set(String(args.accion), no);
+					})
+			);
+			contestar('buscar', async () => [
+				fromProvider('sistema', 'apagar'),
+				fromProvider('sistema', 'reiniciar'),
+			]);
+			view = mount(Launcher);
+			await type('x');
+			await sleep(AFTER_DELAY);
+			await settle();
+
+			// Dos acciones seguidas, sin escribir en el medio.
+			await press('Enter');
+			await press('ArrowDown');
+			await press('Enter');
+			expect(rechazos.size).toBe(2);
+
+			// Rechaza primero la segunda, y después la primera (la tardía).
+			rechazos.get('reiniciar')?.(new Error('error de reiniciar'));
+			await settle();
+			expect(view?.find('[role="alert"]').text()).toContain('error de reiniciar');
+
+			rechazos.get('apagar')?.(new Error('error de apagar'));
+			await settle();
+
+			expect(view?.find('[role="alert"]').text()).toContain('error de reiniciar');
+			expect(view?.find('[role="alert"]').text()).not.toContain('error de apagar');
+		});
 	});
 
 	test('una fila de completar escribe en el campo y no cierra', async () => {
