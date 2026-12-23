@@ -106,6 +106,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn con_el_igual_adelante_las_utilidades_de_desarrollo_contestan() {
+        let fila = resolver("=uuid").expect("=uuid es una utilidad de desarrollo");
+        assert_eq!(fila.origen, Origen::Calculo);
+        assert_eq!(fila.titulo.len(), 36);
+        assert_eq!(
+            resolver("=sha256 abc").unwrap().titulo,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn sin_el_igual_una_utilidad_de_desarrollo_es_una_busqueda_normal() {
+        assert!(resolver("uuid").is_none());
+        assert!(resolver("sha256 abc").is_none());
+        assert!(resolver("pass").is_none());
+    }
+
+    #[test]
+    fn las_utilidades_de_desarrollo_no_tapan_cuentas_ni_conversiones() {
+        assert_eq!(resolver("=2+2").unwrap().titulo, "4");
+        assert_eq!(resolver("=3 m a cm").unwrap().titulo, "300 cm");
+    }
+
+    #[test]
     fn una_sigla_de_zona_no_le_gana_a_la_conversion_de_unidades() {
         // `chrono-tz` acepta «GB» como zona (Gran Bretaña): «3 GB a GB» es una
         // conversión de datos idéntica, no las 03:00 de ningún lado.
