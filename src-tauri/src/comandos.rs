@@ -822,44 +822,38 @@ mod tests {
     }
 
     /// Una acción de sistema (apagar, reiniciar…) es destructiva: nunca debe
-    /// quedar arriba de una aplicación que coincide igual o mejor. El proveedor
-    /// de sistema la pesa en 0,85, así que con «apag» su prefijo vale 76,5 y la
-    /// aplicación por palabra (80) le gana; con el nombre exacto la acción vale
-    /// 85 y la aplicación 100. Los títulos están elegidos para que, en un
-    /// empate, ganara la acción por orden alfabético: lo que decide es el
-    /// puntaje. Subir el peso de la acción por encima del de la aplicación
-    /// rompe esta prueba.
+    /// quedar arriba de una aplicación que coincide igual o mejor. La colisión
+    /// real es «apagar» contra la aplicación «Apagar pantalla» (~90): la acción
+    /// exacta vale 100 × `PESO` = 85 y tiene que quedar por debajo. Los puntajes
+    /// no están escritos a mano: salen de `puntaje` y de `sistema::buscar`, así
+    /// que subir `PESO` por encima de 0,85 vuelve a meter la acción arriba de la
+    /// aplicación (la regresión del issue) y rompe esta prueba. Los títulos están
+    /// elegidos para que, en un empate, ganara la acción por orden alfabético
+    /// («Apagar» < «Apagar pantalla»): lo que decide es el puntaje.
     #[test]
     fn una_accion_de_sistema_no_queda_arriba_de_una_aplicacion_que_coincide_igual_o_mejor() {
-        let accion = |titulo: &str, puntaje: f64| {
-            let mut f = fila("sistema:apagar", None, titulo, puntaje);
-            f.origen = crate::catalogo::aplicacion::Origen::Sistema;
-            f
-        };
+        let app = crate::catalogo::puntaje::puntaje("apagar", "Apagar pantalla");
+        let accion = crate::proveedores::sistema::buscar("es", "apagar", 8)
+            .into_iter()
+            .find(|f| f.id == "apagar")
+            .expect("«apagar» tiene que encontrar la acción Apagar");
 
-        // Prefijo de la acción (76,5) contra coincidencia por palabra de la app (80).
+        assert!(
+            accion.puntaje < app,
+            "la acción ({}) no puede alcanzar a la aplicación ({app})",
+            accion.puntaje
+        );
+
         let salida = rankear(
             vec![
-                accion("Apagar", 76.5),
-                fila("apagado.desktop", None, "Programar apagado", 80.0),
+                accion,
+                fila("pantalla.desktop", None, "Apagar pantalla", app),
             ],
             None,
             &HashSet::new(),
             10,
         );
-        assert_eq!(ids(&salida), ["apagado.desktop", "sistema:apagar"]);
-
-        // Nombre exacto de la acción (85) contra nombre exacto de la app (100).
-        let salida = rankear(
-            vec![
-                accion("Apagar", 85.0),
-                fila("apagar.desktop", None, "Zapagar", 100.0),
-            ],
-            None,
-            &HashSet::new(),
-            10,
-        );
-        assert_eq!(ids(&salida), ["apagar.desktop", "sistema:apagar"]);
+        assert_eq!(ids(&salida), ["pantalla.desktop", "apagar"]);
     }
 
     #[test]
