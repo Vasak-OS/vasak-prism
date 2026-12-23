@@ -1,7 +1,7 @@
 {
   "name": "vasak-prism",
   "private": true,
-  "version": "0.23.0",
+  "version": "0.24.0",
   "type": "module",
   "scripts": {
     "dev": "bunx --bun vite",
@@ -34,6 +34,7 @@
     "@types/node": "^26.6.12",
     "@vitejs/plugin-vue": "^6.1.2",
     "@vue/test-utils": "^2.6.0",
+    "emojibase-data": "18",
     "happy-dom": "21",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",

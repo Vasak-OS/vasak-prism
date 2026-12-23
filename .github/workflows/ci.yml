@@ -7,6 +7,11 @@ on:
     branches: [main]
   pull_request:
 
+# Por omisión, de sólo lectura: ningún trabajo de este archivo escribe en el
+# repositorio (zizmor, «excessive-permissions»).
+permissions:
+  contents: read
+
 jobs:
   app:
     # Sólo lectura. Estos chequeos clonan, instalan dependencias y comprueban:
@@ -57,3 +62,34 @@ jobs:
         libsqlite3-dev
         lld
         build-essential
+
+  # Los datos del proveedor de emoji y símbolos (`src-tauri/datos/emojis.tsv`)
+  # son generados, no escritos a mano: `scripts/genera-emojis.mjs` los arma
+  # desde la base de datos de emojibase. Este trabajo los vuelve a generar y
+  # corta si el archivo commiteado quedó desincronizado —por una subida de
+  # `emojibase-data`, un cambio en el generador o una edición a mano—. Así el
+  # set «generado en CI» del issue #80 no se queda viejo sin que nadie avise.
+  emoji_datos:
+    name: datos de emoji al día
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Acciones fijadas al hash del commit, como pide la política del taller
+      # (zizmor «unpinned-uses»); el comentario deja a la vista qué versión es.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # Sólo la dependencia de desarrollo `emojibase-data` hace falta para
+      # generar; con el candado fijo la generación es reproducible.
+      # `--ignore-scripts`: ningún paquete corre scripts de instalación acá.
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun scripts/genera-emojis.mjs
+      # El diff no ve un archivo sin trackear: si un commit se olvidó de
+      # agregar el `.tsv`, la generación lo recrea y el diff daría verde en
+      # falso. `ls-files` comprueba que esté versionado; el diff, que esté al día.
+      - name: el .tsv vendored está versionado y al día
+        run: |
+          git ls-files --error-unmatch src-tauri/datos/emojis.tsv
+          git diff --exit-code src-tauri/datos/emojis.tsv
