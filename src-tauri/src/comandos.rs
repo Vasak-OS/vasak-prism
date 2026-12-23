@@ -959,4 +959,28 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .esta_fijado("x"));
     }
+
+    #[test]
+    fn sin_registro_de_uso_no_hay_pesos_ni_fijados() {
+        let (pesos, fijados) = pesos_y_fijados(None);
+
+        assert!(pesos.is_empty());
+        assert!(fijados.is_empty());
+    }
+
+    #[test]
+    fn pesos_y_fijados_salen_de_la_misma_base() {
+        let registro = Mutex::new(frecuencia::Uso::en_memoria().unwrap());
+        {
+            let uso = registro.lock().unwrap();
+            uso.anotar("firefox.desktop").unwrap();
+            uso.fijar("firefox.desktop").unwrap();
+        }
+
+        let (pesos, fijados) = pesos_y_fijados(Some(&registro));
+
+        assert!(pesos.contains_key("firefox.desktop"));
+        assert!(fijados.contains("firefox.desktop"));
+        assert_eq!(fijados.len(), 1);
+    }
 }
