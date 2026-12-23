@@ -151,6 +151,8 @@ pub fn run(mostrar_al_arrancar: bool) {
             comandos::prefijos,
             comandos::buscar,
             comandos::lanzar,
+            comandos::fijar,
+            comandos::soltar,
             comandos::copiar,
             comandos::abrir,
             comandos::ejecutar,

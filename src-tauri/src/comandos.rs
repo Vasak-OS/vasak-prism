@@ -5,8 +5,10 @@
 //! decide nada. Es lo que permite que escribir una letra cueste una llamada y no
 //! quinientas.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
 use tauri::State;
 
 use crate::catalogo::aplicacion::Resultado;
@@ -18,6 +20,33 @@ use crate::lanzador::comando;
 /// La lista muestra ocho a la vez; el resto es para desplazarse. Mandar
 /// quinientos sería serializar quinientos para dibujar ocho.
 const LIMITE: usize = 50;
+
+/// Una fila tal como la ve la ventana: el resultado y si está fijado.
+///
+/// `fijado` no vive en `Resultado` porque lo arman quince proveedores y ninguno
+/// sabe de pines: lo decide esta capa, al final, mirando el registro de uso. Se
+/// aplana (`flatten`) para que la ventana reciba los campos del resultado y
+/// `fijado` al mismo nivel, sin un envoltorio que tendría que desarmar en cada
+/// fila.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FilaUi {
+    #[serde(flatten)]
+    pub resultado: Resultado,
+    /// Si quien usa el sistema fijó esta fila para que aparezca primero.
+    pub fijado: bool,
+}
+
+/// Envuelve filas que no pueden estar fijadas: las de un prefijo —procesos,
+/// fragmentos, shell, web, emoji— son un modo explícito y no se fijan.
+fn sin_fijar(filas: Vec<Resultado>) -> Vec<FilaUi> {
+    filas
+        .into_iter()
+        .map(|resultado| FilaUi {
+            resultado,
+            fijado: false,
+        })
+        .collect()
+}
 
 /// Lo que el backend tiene puesto mientras la aplicación vive.
 pub struct Estado {
@@ -110,11 +139,7 @@ pub fn prefijos(estado: State<'_, Estado>) -> crate::proveedores::prefijos::Pref
 }
 
 #[tauri::command]
-pub fn buscar(
-    estado: State<'_, Estado>,
-    consulta: String,
-    limite: Option<usize>,
-) -> Vec<Resultado> {
+pub fn buscar(estado: State<'_, Estado>, consulta: String, limite: Option<usize>) -> Vec<FilaUi> {
     let limite = limite.unwrap_or(LIMITE).min(LIMITE);
 
     // El prefijo de procesos va primero porque su proveedor lee el sistema y
@@ -122,7 +147,9 @@ pub fn buscar(
     // puro. Igual que los otros prefijos, manda y no mezcla nada abajo.
     if let Some(resto) = crate::proveedores::procesos::desprefijar(&estado.prefijos, &consulta) {
         let mut cache = estado.procesos.lock().unwrap_or_else(|e| e.into_inner());
-        return crate::proveedores::procesos::responder(resto, &mut cache, limite);
+        return sin_fijar(crate::proveedores::procesos::responder(
+            resto, &mut cache, limite,
+        ));
     }
 
     // Los fragmentos también se atienden acá y no en `por_prefijo`: su proveedor
@@ -142,19 +169,19 @@ pub fn buscar(
         } else {
             String::new()
         };
-        return crate::proveedores::snippets::responder(
+        return sin_fijar(crate::proveedores::snippets::responder(
             resto,
             &estado.snippets,
             chrono::Local::now(),
             &portapapeles,
             limite,
-        );
+        ));
     }
 
     // Un prefijo manda: es una elección explícita de quien escribe, y mezclar
     // aplicaciones ahí abajo sería ruido.
     if let Some(filas) = crate::proveedores::por_prefijo(&estado.prefijos, &consulta, limite) {
-        return filas;
+        return sin_fijar(filas);
     }
 
     // Y una letra con un espacio acota a uno solo. Va después de los prefijos
@@ -209,10 +236,15 @@ pub fn buscar(
         fila
     });
 
-    let pesos = estado
+    // Los pesos del uso y las claves fijadas salen de la misma base y se leen con
+    // un solo candado: las dos cosas se necesitan para ordenar esta misma lista.
+    let (pesos, fijados) = estado
         .uso
         .as_ref()
-        .map(|uso| uso.lock().unwrap_or_else(|e| e.into_inner()).pesos())
+        .map(|uso| {
+            let uso = uso.lock().unwrap_or_else(|e| e.into_inner());
+            (uso.pesos(), uso.fijados())
+        })
         .unwrap_or_default();
 
     let mut filas = if toca(crate::proveedores::Acotado::Aplicaciones) {
@@ -270,6 +302,30 @@ pub fn buscar(
         ));
     }
 
+    rankear(filas, calculo, &fijados, limite)
+}
+
+/// Ordena la lista, pone la cuenta adelante de todo, la recorta y marca cuáles
+/// filas quedaron fijadas para la ventana.
+///
+/// Suelta y pura —toma las filas, la cuenta, las claves fijadas y el límite— para
+/// poder probar el orden con listas escritas a mano: es la parte que decide qué
+/// se ve primero, y la única manera de comprobarla sin levantar media aplicación.
+fn rankear(
+    mut filas: Vec<Resultado>,
+    calculo: Option<Resultado>,
+    fijados: &HashSet<String>,
+    limite: usize,
+) -> Vec<FilaUi> {
+    // Lo fijado se levanta antes de ordenar: un resultado fijado va arriba de
+    // todo lo que no lo está, y entre dos fijados sigue mandando el que más se
+    // parece a lo escrito. Se mira la misma clave que la frecuencia —la fila, o
+    // la fila y su acción—, así que fijar una acción no fija su aplicación.
+    for fila in &mut filas {
+        let clave = frecuencia::clave(&fila.id, fila.accion.as_deref());
+        fila.puntaje = frecuencia::con_fijado(fila.puntaje, fijados.contains(&clave));
+    }
+
     filas.sort_by(|a, b| {
         b.puntaje
             .partial_cmp(&a.puntaje)
@@ -278,13 +334,25 @@ pub fn buscar(
     });
 
     if let Some(cuenta) = calculo {
-        // Adelante de todo: es la respuesta exacta a lo que se escribió.
+        // Adelante de todo: es la respuesta exacta a lo que se escribió, y por eso
+        // le gana hasta a lo fijado —nadie fija «2+2»—.
         filas.insert(0, cuenta);
     }
 
     // El límite es cuántas filas se mandan, no cuántas se buscan.
     filas.truncate(limite);
+
+    // Recién al final se marca cuáles están fijadas, para que la ventana dibuje
+    // la insignia: la cuenta nunca lo está, y el resto sale del mismo juego de
+    // claves con el que se acaba de ordenar.
     filas
+        .into_iter()
+        .map(|resultado| {
+            let clave = frecuencia::clave(&resultado.id, resultado.accion.as_deref());
+            let fijado = fijados.contains(&clave);
+            FilaUi { resultado, fijado }
+        })
+        .collect()
 }
 
 /// Trae al frente una ventana abierta.
@@ -554,6 +622,44 @@ pub fn lanzar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> 
     }
 
     Ok(())
+}
+
+/// Corre algo sobre el registro de uso, o avisa que no hay registro.
+///
+/// Sin la base no se puede fijar ni soltar nada, y decirlo es mejor que un pin
+/// que parece que anduvo y no persiste (decisión 2 del taller: nunca roto). La
+/// clave la traduce la ventana, como el resto de los errores que suben de acá.
+fn con_registro(
+    estado: &Estado,
+    que: impl FnOnce(&frecuencia::Uso) -> Result<(), String>,
+) -> Result<(), String> {
+    let uso = estado
+        .uso
+        .as_ref()
+        .ok_or_else(|| "lanzador.sinRegistroUso".to_string())?;
+    let guardado = uso.lock().unwrap_or_else(|e| e.into_inner());
+    que(&guardado)
+}
+
+/// Fija una fila para que aparezca primero cuando coincide.
+///
+/// Es una elección explícita de quien usa el lanzador, no algo que se deduzca
+/// del uso: por eso lo decide quien escribe, con su propio comando, y no el
+/// `anotar` que corre al lanzar. La clave es la misma que la de la frecuencia —la
+/// fila, o la fila y su acción—, así que fijar «ventana privada» no fija Firefox.
+#[tauri::command]
+pub fn fijar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> Result<(), String> {
+    con_registro(&estado, |uso| {
+        uso.fijar(&frecuencia::clave(&id, accion.as_deref()))
+    })
+}
+
+/// La suelta: vuelve a ordenarse por texto y uso como cualquier otra.
+#[tauri::command]
+pub fn soltar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> Result<(), String> {
+    con_registro(&estado, |uso| {
+        uso.soltar(&frecuencia::clave(&id, accion.as_deref()))
+    })
 }
 
 #[cfg(test)]

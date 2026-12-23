@@ -23,7 +23,15 @@ import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import { SearchField } from '@vasakgroup/vue-libvasak';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import ResultList, { RESULT_LIST_ID, resultOptionId } from '@/components/ResultList.vue';
-import { buscar, elegir as chooseInBackend, esconder, type Resultado } from '@/servicios/busqueda';
+import {
+	buscar,
+	elegir as chooseInBackend,
+	esconder,
+	fijar as pinInBackend,
+	puedeFijarse,
+	type Resultado,
+	soltar as unpinInBackend,
+} from '@/servicios/busqueda';
 import { prefijos as leerPrefijos, type Prefijos, textoDeAyuda } from '@/servicios/prefijos';
 import { interpolar } from '@/tools/interpolar';
 
@@ -205,6 +213,31 @@ async function choose(index: number) {
 	await close();
 }
 
+/**
+ * Fija o suelta la fila: lo que no estaba fijado se fija, y al revés.
+ *
+ * El backend persiste el cambio; después se rehace la búsqueda para que la fila
+ * suba o baje y la insignia cambie, en vez de adivinar de este lado cómo queda
+ * la lista. Sólo se fija lo que tiene sentido fijar —una fila ya fijada siempre
+ * se puede soltar—; un cierre de proceso o un cálculo no se tocan.
+ */
+async function togglePin(index: number) {
+	const result = results.value[index];
+	if (!result) return;
+	if (!result.fijado && !puedeFijarse(result.origen)) return;
+
+	try {
+		await (result.fijado ? unpinInBackend(result) : pinInBackend(result));
+	} catch (error) {
+		// Si no se pudo guardar —sin registro de uso, por ejemplo— se deja la
+		// ventana como está: el pin que no persiste es peor que no fijar nada.
+		console.error('No se pudo fijar', result.origen, error);
+		return;
+	}
+
+	await runQuery(query.value);
+}
+
 /** Saca el mensaje de un rechazo de `invoke`: Tauri rechaza con la cadena que
  *  devolvió Rust, pero una prueba puede lanzar un `Error`. */
 function mensajeDeError(error: unknown): string {
@@ -237,6 +270,16 @@ async function close() {
 }
 
 function onKey(event: KeyboardEvent) {
+	// Ctrl+P (o Cmd+P) fija o suelta la fila marcada. Va antes del `switch`
+	// porque es una combinación con modificador, no una tecla suelta: una «p»
+	// sola se escribe en el campo como cualquier otra letra. Se frena el
+	// `preventDefault` por si el WebView quisiera hacer algo con la combinación.
+	if ((event.ctrlKey || event.metaKey) && (event.key === 'p' || event.key === 'P')) {
+		event.preventDefault();
+		togglePin(selected.value);
+		return;
+	}
+
 	switch (event.key) {
 		case 'ArrowDown':
 			event.preventDefault();
@@ -338,7 +381,8 @@ onBeforeUnmount(() => {
         :results="results"
         :selected="selected"
         @choose="choose"
-        @point="(index: number) => (selected = index)" />
+        @point="(index: number) => (selected = index)"
+        @toggle-pin="togglePin" />
 
       <p v-else-if="query.trim()" class="px-4 py-6 text-center text-sm text-tx-muted">
         {{ t('lanzador.nada') }}

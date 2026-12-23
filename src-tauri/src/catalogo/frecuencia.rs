@@ -9,7 +9,7 @@
 //! si se borra, se pierde. La caché del índice se rehace sola leyendo el disco;
 //! esto no se rehace con nada.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,6 +27,17 @@ const MEDIA_VIDA_DIAS: f64 = 30.0;
 /// exacta de nombre —que vale 100— le sigue ganando a cualquier coincidencia
 /// parcial por muy usada que esté: 65 × 1,5 son 97,5.
 const EMPUJE: f64 = 0.5;
+
+/// Cuánto se levanta un resultado fijado para quedar arriba de todo lo demás.
+///
+/// Fijar es una elección explícita de quien usa el sistema, no algo que el
+/// lanzador deduce del uso: por eso un resultado fijado va primero aunque su
+/// texto apenas coincida, y por encima de lo que sólo se usa seguido. Se **suma**
+/// y no se multiplica —como hace el uso— para que entre dos fijados siga mandando
+/// el que más se parece a lo escrito. El salto es más grande que cualquier
+/// puntaje de texto —que llega a 100, y a 150 con el empuje del uso— así que
+/// ningún resultado sin fijar lo alcanza nunca.
+const FIJADO: f64 = 10_000.0;
 
 const SEGUNDOS_POR_DIA: f64 = 86_400.0;
 
@@ -74,12 +85,21 @@ impl Uso {
     }
 
     fn preparar(&self) -> Result<(), String> {
+        // Dos tablas en la misma base: lo que se usó —`uso`— y lo que se fijó a
+        // mano —`fijados`—. Van juntas porque las dos son estado de uso por ítem
+        // y comparten la misma clave de fila; nada de esto es configuración de
+        // cara al usuario, así que no va en vasak-settings sino acá, al lado de
+        // la frecuencia. `fijados` guarda sólo la clave: estar en la tabla es
+        // estar fijado, y no estar es no estarlo.
         self.conexion
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS uso (
                      clave TEXT PRIMARY KEY,
                      veces INTEGER NOT NULL DEFAULT 0,
                      ultimo INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE IF NOT EXISTS fijados (
+                     clave TEXT PRIMARY KEY
                  );",
             )
             .map_err(|e| e.to_string())
@@ -112,6 +132,62 @@ impl Uso {
             .ok()
             .flatten()
             .unwrap_or(0)
+    }
+
+    /// Fija una fila: de ahora en más aparece primero cuando coincide.
+    ///
+    /// `ON CONFLICT ... DO NOTHING` para que fijar dos veces lo mismo no sea un
+    /// error: fijar es idempotente, lo que importa es el estado final.
+    pub fn fijar(&self, clave: &str) -> Result<(), String> {
+        self.conexion
+            .execute(
+                "INSERT INTO fijados (clave) VALUES (?1) ON CONFLICT(clave) DO NOTHING",
+                [clave],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// La suelta: vuelve a ordenarse como cualquier otra.
+    ///
+    /// Soltar algo que no estaba fijado no es un error, por lo mismo que fijar
+    /// dos veces no lo es: lo que cuenta es que al terminar no esté fijado.
+    pub fn soltar(&self, clave: &str) -> Result<(), String> {
+        self.conexion
+            .execute("DELETE FROM fijados WHERE clave = ?1", [clave])
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Si esta fila está fijada.
+    pub fn esta_fijado(&self, clave: &str) -> bool {
+        self.conexion
+            .query_row(
+                "SELECT 1 FROM fijados WHERE clave = ?1",
+                [clave],
+                |_| Ok(()),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// Todas las claves fijadas, para resolver la lista entera de una vez.
+    ///
+    /// Se lee en bloque y no fila por fila: la búsqueda pregunta por decenas de
+    /// resultados en cada tecla, y una consulta por cada uno sería ir a la base
+    /// decenas de veces para dibujar una lista.
+    pub fn fijados(&self) -> HashSet<String> {
+        let Ok(mut consulta) = self.conexion.prepare("SELECT clave FROM fijados") else {
+            return HashSet::new();
+        };
+
+        let Ok(filas) = consulta.query_map([], |fila| fila.get::<_, String>(0)) else {
+            return HashSet::new();
+        };
+
+        filas.flatten().collect()
     }
 
     /// El peso de cada clave, ya normalizado entre 0 y 1.
@@ -191,6 +267,20 @@ fn peso(veces: i64, ultimo: i64, cuando: i64) -> f64 {
 /// búsqueda que no la nombra.
 pub fn con_uso(puntaje: f64, peso: f64) -> f64 {
     puntaje * (1.0 + EMPUJE * peso.clamp(0.0, 1.0))
+}
+
+/// El puntaje de un resultado que puede estar fijado.
+///
+/// Fijar manda sobre todo lo demás —sobre el texto y sobre el uso—, así que se
+/// aplica **después** del empuje del uso y no antes: el salto es fijo y grande,
+/// y lo único que lo usa es ordenar los fijados arriba sin perder el orden entre
+/// ellos. Lo que no está fijado no se toca.
+pub fn con_fijado(puntaje: f64, fijado: bool) -> f64 {
+    if fijado {
+        puntaje + FIJADO
+    } else {
+        puntaje
+    }
 }
 
 #[cfg(test)]
