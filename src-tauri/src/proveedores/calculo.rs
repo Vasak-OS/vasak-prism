@@ -42,6 +42,18 @@ pub fn resolver(consulta: &str) -> Option<Resultado> {
         return None;
     }
 
+    // Con el `=` adelante, lo primero que se prueba son las utilidades de
+    // desarrollo —`=uuid`, `=sha256 texto`, `=b64d …`, `=ts`, `=json …`,
+    // `=pass`—: si lo escrito arranca con uno de sus verbos, contesta eso. No
+    // chocan con una cuenta ni una conversión porque `=2+2` o `=3 m a cm` no
+    // empiezan con un verbo conocido, y caen al flujo de siempre de abajo. Sólo
+    // con `=` adelante: sin él, «uuid» es una búsqueda de aplicación.
+    if forzada {
+        if let Some(fila) = super::desarrollo::responder(consulta) {
+            return Some(fila);
+        }
+    }
+
     // Primero la conversión de unidades: «2 m a cm» también parsea como una
     // resta si se la mira sin las unidades, y la conversión es lo que se quiso
     // decir. Va **antes** que las zonas horarias porque `chrono-tz` acepta

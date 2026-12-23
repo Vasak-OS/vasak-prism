@@ -43,6 +43,7 @@
 pub mod archivos;
 pub mod calculo;
 pub mod configuracion;
+pub mod desarrollo;
 pub mod emoji;
 pub mod expresion;
 pub mod horarios;
