@@ -99,19 +99,21 @@ iana-time-zone = "0.1"
 # a la imagen.
 libc = "0.2"
 
-# Las utilidades de desarrollo del modo `=` (#78): UUID, hash, base64,
+# Las utilidades de desarrollo del modo `=` (#78): UUID, hash, base64, URL,
 # contraseñas. Casi todas ya venían en el árbol como dependencias transitivas
-# —`rand`, `sha2`, `sha1`, `base64`, `uuid`—, así que sumarlas de forma directa
-# no agrega peso nuevo; la única de verdad nueva es `md-5`, chica, de la misma
-# familia RustCrypto que `sha2`. `base64` se fija a la 0.21 que ya está en el
-# árbol para no compilar dos majors en paralelo con la 0.22. El azar de UUID y
-# contraseñas sale del RNG del sistema vía `rand`/`OsRng` (criptográfico).
+# —`rand`, `sha2`, `sha1`, `base64`, `uuid`, `percent-encoding` (la trae `reqwest`
+# vía `url`)—, así que sumarlas de forma directa no agrega peso nuevo; la única de
+# verdad nueva es `md-5`, chica, de la misma familia RustCrypto que `sha2`.
+# `base64` se fija a la 0.21 que ya está en el árbol para no compilar dos majors
+# en paralelo con la 0.22. El azar de UUID y contraseñas sale del RNG del sistema
+# vía `rand`/`OsRng` (criptográfico).
 rand = "0.8"
 sha2 = "0.10"
 sha1 = "0.10"
 md-5 = "0.10"
 base64 = "0.21"
 uuid = { version = "1", features = ["v4"] }
+percent-encoding = "2"
 
 [features]
 # Para poder abrir la ventana compilada sin el servidor de desarrollo detrás.

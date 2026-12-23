@@ -22,6 +22,8 @@ lanzador:
   jsonValido: JSON válido · Enter copia formateado
   jsonInvalido: "JSON inválido: {0}"
   base64Invalido: Base64 inválido
+  urlInvalido: URL inválida
+  passwordCorto: "Muy corta: necesita al menos {0} caracteres para esas clases"
   tsInvalido: No es un epoch ni una fecha
   cotizacionDel: "Cotización del {0}"
   horaEn: "Hora en {0}"

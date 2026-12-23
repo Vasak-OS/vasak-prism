@@ -8,14 +8,14 @@
 //! # Cómo se dispara
 //!
 //! Sólo con `=` adelante, y sólo si lo primero es un **verbo** conocido
-//! (`uuid`, `sha256`, `b64d`, `ts`, `json`, `pass`…). Así `=2+2` y `=3 m a cm`
+//! (`uuid`, `sha256`, `b64d`, `url`, `ts`, `json`, `pass`…). Así `=2+2` y `=3 m a cm`
 //! siguen siendo la cuenta y la conversión de siempre: `calculo::resolver`
 //! prueba esto primero, y si el verbo no es de acá sigue su camino.
 //!
 //! # Por qué la lógica va suelta
 //!
 //! Cada utilidad es una función pura —`uuid_v4`, `sha256_hex`, `base64_decode`,
-//! `epoch_a_fecha`, `json_procesar`, `generar_password`— separada del despacho
+//! `url_encode`, `epoch_a_fecha`, `json_procesar`, `generar_password`— separada del despacho
 //! (`responder`). Es lo que deja probar un vector conocido de hash o el ida y
 //! vuelta de base64 sin armar un `Resultado` ni mirar un icono. El azar
 //! —`uuid_v4`, `generar_password`— sale de un RNG criptográfico del sistema
@@ -56,6 +56,8 @@ pub fn responder(consulta: &str) -> Option<Resultado> {
         "md5" => fila_hash(arg, hex_de::<md5::Md5>),
         "base64" | "b64" => fila_base64_codificar(arg),
         "base64d" | "b64d" => Some(fila_base64_decodificar(arg)),
+        "url" | "urlencode" => fila_url_codificar(arg),
+        "urld" | "urldecode" => Some(fila_url_decodificar(arg)),
         "ts" | "timestamp" => Some(fila_timestamp(arg)),
         "json" => fila_json(arg),
         "pass" | "password" => Some(fila_password(arg)),
@@ -119,6 +121,31 @@ pub fn base64_decode(codificado: &str) -> Result<String, String> {
         .decode(limpio.as_bytes())
         .map_err(|e| e.to_string())?;
     String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
+/// Los caracteres que **no** se codifican en una URL: letras y dígitos ASCII más
+/// los «sin reservar» de RFC 3986 (`-`, `.`, `_`, `~`). Todo lo demás —espacios,
+/// acentos, `/`, `?`, `&`…— va como `%XX`. Es el criterio de codificar un
+/// *componente*, el que deja meter un texto cualquiera dentro de una URL.
+const SIN_CODIFICAR: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// `texto` codificado para una URL (percent-encoding de componente).
+pub fn url_encode(texto: &str) -> String {
+    percent_encoding::utf8_percent_encode(texto, SIN_CODIFICAR).to_string()
+}
+
+/// El texto detrás de un percent-encoding, o `Err` si lo que decodifica no es
+/// UTF-8. Las secuencias `%XX` mal formadas se dejan tal cual —como hace la
+/// mayoría de los decodificadores de URL—: no son un error, sólo texto literal.
+pub fn url_decode(codificado: &str) -> Result<String, String> {
+    percent_encoding::percent_decode_str(codificado)
+        .decode_utf8()
+        .map(|cow| cow.into_owned())
+        .map_err(|e| e.to_string())
 }
 
 /// El epoch (segundos) de ahora, en UTC.
@@ -356,6 +383,28 @@ fn fila_base64_decodificar(arg: &str) -> Resultado {
     }
 }
 
+fn fila_url_codificar(arg: &str) -> Option<Resultado> {
+    if arg.is_empty() {
+        return None;
+    }
+    Some(copiable(url_encode(arg), "lanzador.copiar", None, ICONO_OK))
+}
+
+fn fila_url_decodificar(arg: &str) -> Resultado {
+    match url_decode(arg) {
+        Ok(texto) => copiable(texto, "lanzador.copiar", None, ICONO_OK),
+        // Como el base64 roto: se marca inválida pero copia lo que se escribió
+        // para poder corregirlo.
+        Err(_) => copiable_con_id(
+            arg.to_string(),
+            arg.to_string(),
+            "lanzador.urlInvalido",
+            None,
+            ICONO_ERROR,
+        ),
+    }
+}
+
 /// La fila del timestamp: sin argumento, el epoch de ahora; con un número, la
 /// fecha de ese epoch; con una fecha, su epoch.
 fn fila_timestamp(arg: &str) -> Resultado {
@@ -435,6 +484,20 @@ fn fila_password(arg: &str) -> Resultado {
     // uno: pedir cero caracteres no es pedir una contraseña.
     let longitud = longitud.clamp(1, 256);
     let clases = spec.map_or_else(Clases::todas, Clases::desde_spec);
+
+    // Si el largo no alcanza para una de cada clase pedida, se marca la fila
+    // inválida en vez de entregar en silencio una contraseña a la que le faltan
+    // clases: `=pass 2 luds` no puede llevar las cuatro. El dispatcher es el que
+    // decide esto; `generar_password` sigue siendo un bloque puro sin opinión.
+    let clases_pedidas = clases.grupos().len();
+    if longitud < clases_pedidas {
+        return copiable(
+            longitud.to_string(),
+            "lanzador.passwordCorto",
+            Some(clases_pedidas.to_string()),
+            ICONO_ERROR,
+        );
+    }
 
     // La contraseña no se registra en ningún lado: sólo va a la fila que la
     // copia.
