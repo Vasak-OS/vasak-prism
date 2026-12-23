@@ -536,11 +536,11 @@ mod tests {
         let uuid = uuid_v4();
         let grupos: Vec<&str> = uuid.split('-').collect();
         let largos: Vec<usize> = grupos.iter().map(|g| g.len()).collect();
-        assert_eq!(largos, [8, 4, 4, 4, 12], "forma 8-4-4-4-12: {uuid}");
-        assert!(grupos.iter().all(|g| es_hex(g)), "sólo hex: {uuid}");
-        assert!(grupos[2].starts_with('4'), "versión 4: {uuid}");
+        assert_eq!(largos, [8, 4, 4, 4, 12], "forma 8-4-4-4-12");
+        assert!(grupos.iter().all(|g| es_hex(g)), "sólo hex");
+        assert!(grupos[2].starts_with('4'), "versión 4");
         let variante = grupos[3].chars().next().unwrap();
-        assert!("89ab".contains(variante), "variante RFC 4122: {uuid}");
+        assert!("89ab".contains(variante), "variante RFC 4122");
     }
 
     #[test]
@@ -662,17 +662,20 @@ mod tests {
     #[test]
     fn la_password_usa_solo_las_clases_pedidas() {
         let digitos = generar_password(100, &Clases::desde_spec("d"));
-        assert!(digitos.chars().all(|c| c.is_ascii_digit()), "{digitos}");
+        assert!(digitos.chars().all(|c| c.is_ascii_digit()), "sólo dígitos");
 
         let letras = generar_password(100, &Clases::desde_spec("lu"));
-        assert!(letras.chars().all(|c| c.is_ascii_alphabetic()), "{letras}");
+        assert!(
+            letras.chars().all(|c| c.is_ascii_alphabetic()),
+            "sólo letras"
+        );
         assert!(letras.chars().any(|c| c.is_ascii_lowercase()));
         assert!(letras.chars().any(|c| c.is_ascii_uppercase()));
 
         let simbolos = generar_password(100, &Clases::desde_spec("S"));
         assert!(
             simbolos.bytes().all(|b| SIMBOLOS.contains(&b)),
-            "{simbolos}"
+            "sólo símbolos"
         );
     }
 
@@ -680,10 +683,10 @@ mod tests {
     fn con_todas_las_clases_aparece_al_menos_una_de_cada_una() {
         for _ in 0..200 {
             let p = generar_password(4, &Clases::todas());
-            assert!(p.chars().any(|c| c.is_ascii_lowercase()), "{p}");
-            assert!(p.chars().any(|c| c.is_ascii_uppercase()), "{p}");
-            assert!(p.chars().any(|c| c.is_ascii_digit()), "{p}");
-            assert!(p.bytes().any(|b| SIMBOLOS.contains(&b)), "{p}");
+            assert!(p.chars().any(|c| c.is_ascii_lowercase()), "falta minúscula");
+            assert!(p.chars().any(|c| c.is_ascii_uppercase()), "falta mayúscula");
+            assert!(p.chars().any(|c| c.is_ascii_digit()), "falta dígito");
+            assert!(p.bytes().any(|b| SIMBOLOS.contains(&b)), "falta símbolo");
         }
     }
 
