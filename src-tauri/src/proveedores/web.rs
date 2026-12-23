@@ -124,8 +124,7 @@ impl Buscadores {
     /// garantiza la construcción—, pero el `unwrap_or` al primero deja el código
     /// sin un `expect` que se pueda disparar si esa garantía se rompiera.
     fn por_omision(&self) -> &Buscador {
-        self.buscador(&self.por_defecto)
-            .unwrap_or(&self.lista[0])
+        self.buscador(&self.por_defecto).unwrap_or(&self.lista[0])
     }
 
     /// Arma los buscadores desde el documento de `vasak.conf` ya parseado.
@@ -179,15 +178,31 @@ fn lista_de_fabrica() -> Vec<Buscador> {
     const FABRICA: &[(&str, &str, &str)] = &[
         ("g", "Google", "https://www.google.com/search?q="),
         ("ddg", "DuckDuckGo", "https://duckduckgo.com/?q="),
-        ("w", "Wikipedia", "https://es.wikipedia.org/w/index.php?search="),
-        ("wen", "Wikipedia (en)", "https://en.wikipedia.org/w/index.php?search="),
+        (
+            "w",
+            "Wikipedia",
+            "https://es.wikipedia.org/w/index.php?search=",
+        ),
+        (
+            "wen",
+            "Wikipedia (en)",
+            "https://en.wikipedia.org/w/index.php?search=",
+        ),
         ("aur", "AUR", "https://aur.archlinux.org/packages?K="),
-        ("arch", "Arch Wiki", "https://wiki.archlinux.org/index.php?search="),
+        (
+            "arch",
+            "Arch Wiki",
+            "https://wiki.archlinux.org/index.php?search=",
+        ),
         ("gh", "GitHub", "https://github.com/search?q="),
         ("crates", "crates.io", "https://crates.io/search?q="),
         ("docs", "docs.rs", "https://docs.rs/releases/search?query="),
         ("npm", "npm", "https://www.npmjs.com/search?q="),
-        ("yt", "YouTube", "https://www.youtube.com/results?search_query="),
+        (
+            "yt",
+            "YouTube",
+            "https://www.youtube.com/results?search_query=",
+        ),
         ("mdn", "MDN", "https://developer.mozilla.org/search?q="),
     ];
 
@@ -432,5 +447,470 @@ fn desde_ruta(ruta: &std::path::Path) -> Buscadores {
             );
             Buscadores::por_defecto()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn de_conf(web: Value) -> Buscadores {
+        Buscadores::desde_vasak_conf(&json!({ "launcher": { "web": web } }))
+    }
+
+    fn bangs(b: &Buscadores) -> Vec<&str> {
+        b.lista().iter().map(|x| x.bang.as_str()).collect()
+    }
+
+    fn titulos(filas: &[Resultado]) -> Vec<String> {
+        filas.iter().map(|f| f.titulo.clone()).collect()
+    }
+
+    // --- codificar ---------------------------------------------------------
+
+    #[test]
+    fn codificar_deja_intactos_los_caracteres_sin_reservar() {
+        assert_eq!(codificar("aZ09-_.~"), "aZ09-_.~");
+    }
+
+    #[test]
+    fn codificar_escapa_los_reservados_y_el_espacio_va_como_mas() {
+        assert_eq!(codificar("a b"), "a+b");
+        assert_eq!(codificar("a&b"), "a%26b");
+        assert_eq!(codificar("1+1"), "1%2B1");
+        assert_eq!(codificar("100%"), "100%25");
+    }
+
+    #[test]
+    fn codificar_escapa_utf8_por_byte() {
+        assert_eq!(codificar("ñ"), "%C3%B1");
+        assert_eq!(codificar("á"), "%C3%A1");
+    }
+
+    // --- armar_url: el marcador %s ----------------------------------------
+
+    #[test]
+    fn el_marcador_se_reemplaza_en_medio_de_la_url() {
+        assert_eq!(
+            armar_url("https://e.com/s/%s/ver", "a b"),
+            "https://e.com/s/a+b/ver"
+        );
+    }
+
+    #[test]
+    fn el_marcador_se_reemplaza_al_final_sin_duplicar_la_consulta() {
+        assert_eq!(
+            armar_url("https://e.com/?q=%s", "x&y"),
+            "https://e.com/?q=x%26y"
+        );
+    }
+
+    #[test]
+    fn todas_las_apariciones_del_marcador_se_reemplazan() {
+        assert_eq!(
+            armar_url("https://e.com/%s?q=%s", "ñu"),
+            "https://e.com/%C3%B1u?q=%C3%B1u"
+        );
+    }
+
+    #[test]
+    fn sin_marcador_la_consulta_se_pega_al_final() {
+        assert_eq!(
+            armar_url("https://e.com/?q=", "a b"),
+            "https://e.com/?q=a+b"
+        );
+    }
+
+    #[test]
+    fn la_consulta_no_se_interpreta_como_marcador() {
+        // Una consulta que contiene «%s» va codificada (%25s), no se re-expande.
+        assert_eq!(
+            armar_url("https://e.com/?q=%s", "%s"),
+            "https://e.com/?q=%25s"
+        );
+    }
+
+    // --- de fábrica --------------------------------------------------------
+
+    #[test]
+    fn de_fabrica_estan_los_doce_bangs_y_el_defecto_es_ddg() {
+        let b = Buscadores::por_defecto();
+        assert_eq!(b.lista().len(), 12);
+        assert_eq!(b.bang_por_defecto(), "ddg");
+        for bang in [
+            "g", "ddg", "w", "wen", "aur", "arch", "gh", "crates", "docs", "npm", "yt", "mdn",
+        ] {
+            assert!(bangs(&b).contains(&bang), "falta el bang {bang}");
+        }
+    }
+
+    #[test]
+    fn la_lista_de_fabrica_va_ordenada_por_bang() {
+        let b = Buscadores::por_defecto();
+        let mut esperado = bangs(&b);
+        esperado.sort();
+        assert_eq!(bangs(&b), esperado);
+    }
+
+    #[test]
+    fn sin_la_clave_launcher_web_son_los_de_fabrica() {
+        assert_eq!(
+            Buscadores::desde_vasak_conf(&json!({})),
+            Buscadores::por_defecto()
+        );
+        assert_eq!(
+            Buscadores::desde_vasak_conf(&json!({ "launcher": {} })),
+            Buscadores::por_defecto()
+        );
+    }
+
+    #[test]
+    fn lo_escrito_sin_bang_va_a_duckduckgo_de_fabrica() {
+        let filas = buscar(&Buscadores::por_defecto(), "gatos negros");
+        assert_eq!(filas.len(), 1);
+        assert_eq!(filas[0].id, "https://duckduckgo.com/?q=gatos+negros");
+        assert_eq!(filas[0].titulo, "gatos negros");
+        assert!(matches!(filas[0].origen, Origen::Web));
+    }
+
+    #[test]
+    fn un_bang_de_fabrica_manda_a_su_sitio() {
+        let filas = buscar(&Buscadores::por_defecto(), "!w pingüino");
+        assert_eq!(filas.len(), 1);
+        assert_eq!(
+            filas[0].id,
+            "https://es.wikipedia.org/w/index.php?search=ping%C3%BCino"
+        );
+        assert_eq!(filas[0].subtitulo_dato.as_deref(), Some("Wikipedia"));
+    }
+
+    // --- bang definido por el usuario -------------------------------------
+
+    #[test]
+    fn un_bang_del_usuario_dispara_su_url_con_el_marcador_en_medio() {
+        let b = de_conf(json!({
+            "searchers": { "mapa": { "name": "Mapas", "url": "https://m.example/buscar/%s/vista" } }
+        }));
+        let filas = buscar(&b, "!mapa plaza mayor");
+        assert_eq!(filas.len(), 1);
+        assert_eq!(filas[0].id, "https://m.example/buscar/plaza+mayor/vista");
+        assert_eq!(filas[0].titulo, "plaza mayor");
+        assert_eq!(filas[0].subtitulo_dato.as_deref(), Some("Mapas"));
+        assert!(matches!(filas[0].origen, Origen::Web));
+    }
+
+    #[test]
+    fn un_bang_del_usuario_sin_marcador_pega_la_consulta_al_final() {
+        let b = de_conf(json!({ "searchers": { "x": { "url": "https://x.example/?q=" } } }));
+        assert_eq!(buscar(&b, "!x a&b")[0].id, "https://x.example/?q=a%26b");
+    }
+
+    #[test]
+    fn el_nombre_es_opcional_y_por_omision_es_el_bang() {
+        let b = de_conf(json!({ "searchers": { "x": { "url": "https://x.example/%s" } } }));
+        assert_eq!(
+            buscar(&b, "!x hola")[0].subtitulo_dato.as_deref(),
+            Some("x")
+        );
+        let b = de_conf(
+            json!({ "searchers": { "x": { "name": "  ", "url": "https://x.example/%s" } } }),
+        );
+        assert_eq!(
+            buscar(&b, "!x hola")[0].subtitulo_dato.as_deref(),
+            Some("x")
+        );
+    }
+
+    #[test]
+    fn un_bang_inexistente_ofrece_sugerencias_para_completar() {
+        let filas = buscar(&Buscadores::por_defecto(), "!zzz algo");
+        assert!(filas.is_empty(), "ningún bang empieza con zzz");
+
+        let b = de_conf(json!({ "searchers": { "mapa": { "url": "https://m/%s" } } }));
+        let filas = buscar(&b, "!mapx algo");
+        assert!(filas.is_empty());
+        let filas = buscar(&b, "!ma algo");
+        assert_eq!(filas.len(), 1);
+        assert!(matches!(filas[0].origen, Origen::Completar));
+        assert_eq!(filas[0].id, "!mapa ");
+    }
+
+    #[test]
+    fn un_bang_viejo_que_el_usuario_no_listo_ya_no_existe() {
+        // `searchers` reemplaza la lista: «!w» ya no dispara Wikipedia.
+        let b = de_conf(json!({ "searchers": { "mapa": { "url": "https://m/%s" } } }));
+        let filas = buscar(&b, "!w pingüino");
+        assert!(filas.iter().all(|f| matches!(f.origen, Origen::Completar)));
+        assert!(!filas.iter().any(|f| f.id.contains("wikipedia")));
+    }
+
+    // --- matching ----------------------------------------------------------
+
+    #[test]
+    fn el_bang_no_distingue_mayusculas() {
+        let b = Buscadores::por_defecto();
+        let filas = buscar(&b, "!GH vasak");
+        assert_eq!(filas.len(), 1);
+        assert_eq!(filas[0].id, "https://github.com/search?q=vasak");
+
+        let b = de_conf(json!({ "searchers": { "Mapa": { "url": "https://m/%s" } } }));
+        assert_eq!(buscar(&b, "!mapa x")[0].id, "https://m/x");
+        assert_eq!(buscar(&b, "!MAPA x")[0].id, "https://m/x");
+    }
+
+    #[test]
+    fn un_bang_a_medias_ofrece_los_que_empiezan_con_lo_tecleado() {
+        let filas = buscar(&Buscadores::por_defecto(), "!w");
+        // «w» entero es un bang, pero sin término se ofrecen las sugerencias.
+        assert_eq!(titulos(&filas), vec!["!w", "!wen"]);
+        assert!(filas.iter().all(|f| matches!(f.origen, Origen::Completar)));
+    }
+
+    #[test]
+    fn un_bang_solo_sin_termino_ofrece_sugerencias_y_no_una_busqueda() {
+        let filas = buscar(&Buscadores::por_defecto(), "!gh");
+        assert_eq!(filas.len(), 1);
+        assert_eq!(filas[0].id, "!gh ");
+        assert!(matches!(filas[0].origen, Origen::Completar));
+
+        let filas = buscar(&Buscadores::por_defecto(), "!gh   ");
+        assert_eq!(filas[0].id, "!gh ");
+    }
+
+    #[test]
+    fn el_signo_solo_ofrece_todos_los_buscadores() {
+        let filas = buscar(&Buscadores::por_defecto(), "!");
+        assert_eq!(filas.len(), 12);
+        assert!(filas.iter().all(|f| matches!(f.origen, Origen::Completar)));
+    }
+
+    #[test]
+    fn la_consulta_vacia_ofrece_todos_los_buscadores() {
+        assert_eq!(buscar(&Buscadores::por_defecto(), "").len(), 12);
+        assert_eq!(buscar(&Buscadores::por_defecto(), "   ").len(), 12);
+    }
+
+    #[test]
+    fn las_sugerencias_salen_en_orden_estable_por_bang() {
+        let b = de_conf(json!({ "searchers": {
+            "zeta": { "url": "https://z/%s" },
+            "alfa": { "url": "https://a/%s" },
+            "mu":   { "url": "https://m/%s" }
+        }}));
+        assert_eq!(titulos(&buscar(&b, "!")), vec!["!alfa", "!mu", "!zeta"]);
+    }
+
+    // --- buscador por defecto ---------------------------------------------
+
+    #[test]
+    fn default_elige_quien_atiende_lo_escrito_sin_bang() {
+        let b = de_conf(json!({ "default": "g" }));
+        assert_eq!(b.bang_por_defecto(), "g");
+        assert_eq!(
+            buscar(&b, "gatos")[0].id,
+            "https://www.google.com/search?q=gatos"
+        );
+    }
+
+    #[test]
+    fn default_solo_mantiene_los_doce_de_fabrica() {
+        let b = de_conf(json!({ "default": "yt" }));
+        assert_eq!(b.lista().len(), 12);
+        assert_eq!(b.bang_por_defecto(), "yt");
+    }
+
+    #[test]
+    fn default_puede_ser_un_bang_propio() {
+        let b = de_conf(json!({
+            "default": "MAPA",
+            "searchers": { "mapa": { "url": "https://m/%s" } }
+        }));
+        // Queda con el bang tal cual está en la lista.
+        assert_eq!(b.bang_por_defecto(), "mapa");
+        assert_eq!(buscar(&b, "hola")[0].id, "https://m/hola");
+    }
+
+    #[test]
+    fn default_inexistente_cae_a_ddg() {
+        let b = de_conf(json!({ "default": "noexiste" }));
+        assert_eq!(b.bang_por_defecto(), "ddg");
+    }
+
+    #[test]
+    fn default_que_no_es_texto_cae_a_ddg() {
+        for malo in [
+            json!(5),
+            json!(null),
+            json!(["g"]),
+            json!({"a": 1}),
+            json!(true),
+        ] {
+            let b = de_conf(json!({ "default": malo }));
+            assert_eq!(b.bang_por_defecto(), "ddg");
+        }
+    }
+
+    #[test]
+    fn default_inexistente_sin_ddg_en_la_lista_cae_al_primero() {
+        let b = de_conf(json!({
+            "default": "noexiste",
+            "searchers": { "zeta": { "url": "https://z/%s" }, "alfa": { "url": "https://a/%s" } }
+        }));
+        assert_eq!(b.bang_por_defecto(), "alfa");
+        assert_eq!(buscar(&b, "hola")[0].id, "https://a/hola");
+    }
+
+    #[test]
+    fn sin_default_y_con_ddg_en_la_lista_propia_se_usa_ddg() {
+        let b = de_conf(json!({
+            "searchers": { "alfa": { "url": "https://a/%s" }, "ddg": { "url": "https://d/%s" } }
+        }));
+        assert_eq!(b.bang_por_defecto(), "ddg");
+    }
+
+    // --- searchers: reemplaza o cae a fábrica ------------------------------
+
+    #[test]
+    fn searchers_reemplaza_la_lista_de_fabrica() {
+        let b = de_conf(json!({ "searchers": { "mapa": { "url": "https://m/%s" } } }));
+        assert_eq!(bangs(&b), vec!["mapa"]);
+    }
+
+    #[test]
+    fn searchers_vacio_cae_a_los_de_fabrica() {
+        let b = de_conf(json!({ "searchers": {} }));
+        assert_eq!(b, Buscadores::por_defecto());
+    }
+
+    #[test]
+    fn searchers_con_todas_las_entradas_malas_cae_a_los_de_fabrica() {
+        let b = de_conf(json!({ "searchers": {
+            "": { "url": "https://a/%s" },
+            "con espacio": { "url": "https://b/%s" },
+            "sinurl": { "name": "x" },
+            "vacia": { "url": "  " },
+            "noobjeto": 3
+        }}));
+        assert_eq!(b, Buscadores::por_defecto());
+    }
+
+    #[test]
+    fn searchers_que_no_es_un_objeto_cae_a_los_de_fabrica() {
+        for malo in [json!([]), json!("x"), json!(7), json!(null)] {
+            let b = de_conf(json!({ "searchers": malo }));
+            assert_eq!(b, Buscadores::por_defecto());
+        }
+    }
+
+    #[test]
+    fn launcher_web_que_no_es_un_objeto_cae_a_los_de_fabrica() {
+        for malo in [json!("x"), json!(3), json!([]), json!(null), json!(true)] {
+            let b = de_conf(malo);
+            assert_eq!(b, Buscadores::por_defecto());
+        }
+    }
+
+    // --- tolerancia a entradas malas ---------------------------------------
+
+    #[test]
+    fn las_entradas_malas_se_saltean_y_las_buenas_quedan() {
+        let b = de_conf(json!({ "searchers": {
+            "": { "url": "https://a/%s" },
+            "con espacio": { "url": "https://b/%s" },
+            "sinurl": { "name": "x" },
+            "vacia": { "url": "" },
+            "noobjeto": "texto",
+            "bueno": { "name": "Bueno", "url": "https://ok/%s" },
+            "otro": { "url": "https://otro/?q=" }
+        }}));
+        assert_eq!(bangs(&b), vec!["bueno", "otro"]);
+        assert_eq!(buscar(&b, "!bueno x")[0].id, "https://ok/x");
+        assert_eq!(buscar(&b, "!otro x")[0].id, "https://otro/?q=x");
+    }
+
+    #[test]
+    fn el_bang_se_recorta_de_espacios_en_los_bordes() {
+        let b = de_conf(json!({ "searchers": { "  mapa  ": { "url": "https://m/%s" } } }));
+        assert_eq!(bangs(&b), vec!["mapa"]);
+        assert_eq!(buscar(&b, "!mapa x")[0].id, "https://m/x");
+    }
+
+    #[test]
+    fn la_lista_del_usuario_sale_ordenada_por_bang() {
+        let b = de_conf(json!({ "searchers": {
+            "zeta": { "url": "https://z/%s" },
+            "alfa": { "url": "https://a/%s" },
+            "mu":   { "url": "https://m/%s" }
+        }}));
+        assert_eq!(bangs(&b), vec!["alfa", "mu", "zeta"]);
+    }
+
+    // --- archivo real (desde_ruta) -----------------------------------------
+
+    struct Temporal(std::path::PathBuf);
+
+    impl Temporal {
+        fn nueva(nombre: &str) -> Self {
+            Self(
+                std::env::temp_dir()
+                    .join(format!("vasak-prism-web-{}-{nombre}", std::process::id())),
+            )
+        }
+
+        fn con_texto(nombre: &str, texto: &str) -> Self {
+            let t = Self::nueva(nombre);
+            std::fs::write(&t.0, texto).unwrap();
+            t
+        }
+    }
+
+    impl Drop for Temporal {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn un_archivo_que_no_existe_deja_los_de_fabrica() {
+        let t = Temporal::nueva("inexistente");
+        assert_eq!(desde_ruta(&t.0), Buscadores::por_defecto());
+    }
+
+    #[test]
+    fn una_ruta_que_es_un_directorio_deja_los_de_fabrica() {
+        let t = Temporal::nueva("directorio");
+        std::fs::create_dir(&t.0).unwrap();
+        assert_eq!(desde_ruta(&t.0), Buscadores::por_defecto());
+    }
+
+    #[test]
+    fn un_archivo_con_json_roto_deja_los_de_fabrica() {
+        let t = Temporal::con_texto("json-roto", "{");
+        assert_eq!(desde_ruta(&t.0), Buscadores::por_defecto());
+    }
+
+    #[test]
+    fn un_archivo_con_launcher_web_que_no_es_objeto_deja_los_de_fabrica() {
+        let t = Temporal::con_texto("web-no-objeto", r#"{"launcher":{"web":"hola"}}"#);
+        assert_eq!(desde_ruta(&t.0), Buscadores::por_defecto());
+    }
+
+    #[test]
+    fn un_archivo_sin_la_clave_deja_los_de_fabrica() {
+        let t = Temporal::con_texto("sin-clave", r#"{"otra":1}"#);
+        assert_eq!(desde_ruta(&t.0), Buscadores::por_defecto());
+    }
+
+    #[test]
+    fn un_archivo_valido_aplica_buscadores_y_defecto() {
+        let t = Temporal::con_texto(
+            "valido",
+            r#"{"launcher":{"web":{"default":"mapa","searchers":{"mapa":{"name":"Mapas","url":"https://m/%s/x"}}}}}"#,
+        );
+        let b = desde_ruta(&t.0);
+        assert_eq!(bangs(&b), vec!["mapa"]);
+        assert_eq!(buscar(&b, "a b")[0].id, "https://m/a+b/x");
     }
 }
