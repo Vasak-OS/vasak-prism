@@ -133,12 +133,15 @@ describe('ida y vuelta', () => {
  * el tema una vez cargada la configuración.
  */
 describe('cableado contra el parpadeo de tema', () => {
+	/** Extrae el script pre-boot de un HTML; las etiquetas no distinguen mayúsculas. */
+	const PRE_BOOT_SCRIPT = /<script>([\s\S]*?)<\/script>/i;
+
 	const read = (path: string) =>
 		readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
 
 	test('index.html reaplica el tema guardado en el <head>, antes del bundle', () => {
 		const html = read('../index.html');
-		const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+		const scriptMatch = html.match(PRE_BOOT_SCRIPT);
 		expect(scriptMatch).not.toBeNull();
 		expect(html.indexOf('<script>')).toBeLessThan(html.indexOf('</head>'));
 		expect(html.indexOf('<script>')).toBeLessThan(html.indexOf('type="module"'));
@@ -151,7 +154,7 @@ describe('cableado contra el parpadeo de tema', () => {
 
 	test('el script de index.html, ejecutado, reproduce lo que guardó saveTheme', () => {
 		const html = read('../index.html');
-		const body = (html.match(/<script>([\s\S]*?)<\/script>/) as RegExpMatchArray)[1];
+		const body = (html.match(PRE_BOOT_SCRIPT) as RegExpMatchArray)[1];
 		const root = document.documentElement;
 		const previous = localStorage.getItem(THEME_KEY);
 		try {
@@ -170,6 +173,12 @@ describe('cableado contra el parpadeo de tema', () => {
 			if (previous === null) localStorage.removeItem(THEME_KEY);
 			else localStorage.setItem(THEME_KEY, previous);
 		}
+	});
+
+	test('la extracción del script pre-boot reconoce etiquetas en mayúscula', () => {
+		const match = '<head><SCRIPT>var a = 1;</SCRIPT></head>'.match(PRE_BOOT_SCRIPT);
+		expect(match).not.toBeNull();
+		expect((match as RegExpMatchArray)[1]).toBe('var a = 1;');
 	});
 
 	test('App.vue guarda el tema tras cada loadConfig, al montar y al cambiar', () => {
