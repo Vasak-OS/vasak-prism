@@ -98,6 +98,17 @@ pub fn esconder(app: tauri::AppHandle) {
     crate::ventana::esconder(&app);
 }
 
+/// Los prefijos activos del lanzador, para la interfaz (#90).
+///
+/// Quien usa el sistema los pudo cambiar (#85), así que la ventana no los puede
+/// dar por sabidos: los pide una vez y con ellos arma la ayuda de la ventana
+/// vacía y conserva el prefijo de ruteo al completar un bang del buscador web.
+/// Salen del estado, leídos de `vasak.conf` al arrancar, que es la única fuente.
+#[tauri::command]
+pub fn prefijos(estado: State<'_, Estado>) -> crate::proveedores::prefijos::PrefijosUi {
+    estado.prefijos.para_interfaz()
+}
+
 #[tauri::command]
 pub fn buscar(
     estado: State<'_, Estado>,

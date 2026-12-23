@@ -15,6 +15,18 @@ import { RESULT_LIST_ID, resultOptionId } from '@/components/ResultList.vue';
 import Launcher from '@/views/Launcher.vue';
 import { contestar, emitir, laVentanaRecibio, loQueSePidio, olvidarTodo } from './dobles';
 
+/** Los prefijos de fábrica, como los devuelve el comando `prefijos`. */
+const PREFIJOS_DE_FABRICA = {
+	shell: '>',
+	web: '?',
+	emoji: ':',
+	apps: 'a',
+	files: 'f',
+	windows: 'w',
+	kill: '!',
+	snippets: ';',
+};
+
 /** Más que la espera del lanzador, que es de 40 ms. */
 const AFTER_DELAY = 80;
 
@@ -622,8 +634,10 @@ describe('el teclado', () => {
 		// Un bang a medias: ofrecerle a alguien que siga escribiendo es más útil
 		// que no ofrecerle nada, y cerrar la ventana ahí sería lo contrario de lo
 		// que pidió.
+		contestar('prefijos', async () => PREFIJOS_DE_FABRICA);
 		contestar('buscar', async () => [fromProvider('completar', '!w ')]);
 		view = mount(Launcher);
+		await settle();
 
 		await type('?!w');
 		await sleep(AFTER_DELAY);
@@ -631,8 +645,49 @@ describe('el teclado', () => {
 		await press('Enter');
 		await settle();
 
-		expect((view.get('input').element as HTMLInputElement).value).toBe('!w ');
+		// El bang vuelve con el prefijo de ruteo de la web: sin él la próxima
+		// búsqueda iría a otro proveedor (#90).
+		expect((view.get('input').element as HTMLInputElement).value).toBe('?!w ');
 		expect(wasHidden()).toBe(false);
+	});
+
+	describe('el autocompletado web conserva el prefijo de ruteo activo (#90)', () => {
+		async function completarBang(prefijos: typeof PREFIJOS_DE_FABRICA, escrito: string) {
+			contestar('prefijos', async () => prefijos);
+			contestar('buscar', async () => [fromProvider('completar', '!w ')]);
+			view = mount(Launcher);
+			await settle();
+
+			await type(escrito);
+			await sleep(AFTER_DELAY);
+			await settle();
+			loQueSePidio.length = 0;
+			await press('Enter');
+			await sleep(AFTER_DELAY);
+			await settle();
+		}
+
+		function consultas() {
+			return loQueSePidio
+				.filter((call) => call.comando === 'buscar')
+				.map((call) => call.args.consulta);
+		}
+
+		test('con el web de fábrica el campo queda con el prefijo y se busca con él', async () => {
+			await completarBang(PREFIJOS_DE_FABRICA, '?!w');
+
+			expect((view?.get('input').element as HTMLInputElement).value).toBe('?!w ');
+			expect(consultas()).toContain('?!w ');
+		});
+
+		test('con el web remapeado el campo lleva el prefijo nuevo y no cae en el de procesos', async () => {
+			await completarBang({ ...PREFIJOS_DE_FABRICA, web: '/' }, '/!w');
+
+			expect((view?.get('input').element as HTMLInputElement).value).toBe('/!w ');
+			expect(consultas()).toContain('/!w ');
+			// Sin el prefijo, `!w ` lo atrapa el proveedor de procesos (`!`).
+			expect(consultas()).not.toContain('!w ');
+		});
 	});
 
 	test('con la lista vacía las flechas no hacen nada', async () => {

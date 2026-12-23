@@ -16,7 +16,7 @@ ventana:
   cerrar: Cerrar
 lanzador:
   escribi: Escribí para buscar
-  prefijos: "f archivos · w ventanas · a aplicaciones · > comando · ? web · : emoji · ! procesos · ; fragmentos"
+  prefijos: "{0} archivos · {1} ventanas · {2} aplicaciones · {3} comando · {4} web · {5} emoji · {6} procesos · {7} fragmentos"
   copiar: Enter copia el resultado
   copiarDato: "{0} · Enter copia"
   jsonValido: JSON válido · Enter copia formateado

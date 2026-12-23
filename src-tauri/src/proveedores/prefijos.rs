@@ -58,6 +58,25 @@ pub struct Prefijos {
     pub snippets: char,
 }
 
+/// Los prefijos activos tal como los recibe la interfaz (#90).
+///
+/// Un DTO aparte de `Prefijos` por dos razones: lleva las claves de
+/// `vasak.conf` en inglés —no los nombres internos (`archivos`, `ventanas`,
+/// `procesos`)— y serializa cada `char` como la cadena de un carácter que la
+/// interfaz espera. No es fuente de nada: se arma desde `Prefijos`, que es la
+/// única fuente de verdad (ver `para_interfaz`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct PrefijosUi {
+    pub shell: char,
+    pub web: char,
+    pub emoji: char,
+    pub apps: char,
+    pub files: char,
+    pub windows: char,
+    pub kill: char,
+    pub snippets: char,
+}
+
 impl Default for Prefijos {
     fn default() -> Self {
         Self::por_defecto()
@@ -105,6 +124,27 @@ impl Prefijos {
             self.procesos,
             self.snippets,
         ]
+    }
+
+    /// Los prefijos activos para la interfaz (#90).
+    ///
+    /// La ventana los necesita por dos motivos: nombrar en la ayuda los que de
+    /// verdad están puestos —no los de fábrica, que quien remapea ya no usa— y
+    /// conservar el prefijo de ruteo al completar un bang del buscador web. Las
+    /// claves del DTO son las de `vasak.conf` (en inglés), las mismas con que la
+    /// configuración nombra cada prefijo, para que el front hable el mismo
+    /// vocabulario que el archivo.
+    pub fn para_interfaz(&self) -> PrefijosUi {
+        PrefijosUi {
+            shell: self.shell,
+            web: self.web,
+            emoji: self.emoji,
+            apps: self.apps,
+            files: self.archivos,
+            windows: self.ventanas,
+            kill: self.procesos,
+            snippets: self.snippets,
+        }
     }
 
     /// Los ocho con su clave, para la regla de choque y los mensajes de error.
@@ -378,6 +418,36 @@ mod tests {
             procesos: '#',
             snippets: '@',
         }
+    }
+
+    // --- El DTO para la interfaz (#90) -------------------------------------
+
+    #[test]
+    fn para_interfaz_lleva_cada_prefijo_a_su_clave_en_ingles() {
+        let ui = otro_juego().para_interfaz();
+
+        assert_eq!(ui.shell, '/');
+        assert_eq!(ui.web, '!');
+        assert_eq!(ui.emoji, ';');
+        assert_eq!(ui.apps, 'x');
+        // Las tres que cambian de nombre: archivos, ventanas y procesos.
+        assert_eq!(ui.files, 'y');
+        assert_eq!(ui.windows, 'z');
+        assert_eq!(ui.kill, '#');
+        assert_eq!(ui.snippets, '@');
+    }
+
+    #[test]
+    fn el_dto_serializa_con_las_claves_de_vasak_conf() {
+        let valor = serde_json::to_value(Prefijos::por_defecto().para_interfaz()).unwrap();
+
+        assert_eq!(
+            valor,
+            json!({
+                "shell": ">", "web": "?", "emoji": ":", "apps": "a",
+                "files": "f", "windows": "w", "kill": "!", "snippets": ";"
+            })
+        );
     }
 
     // --- La regla de choque: `validar()` -----------------------------------

@@ -24,6 +24,7 @@ import { SearchField } from '@vasakgroup/vue-libvasak';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import ResultList, { RESULT_LIST_ID, resultOptionId } from '@/components/ResultList.vue';
 import { buscar, elegir as chooseInBackend, esconder, type Resultado } from '@/servicios/busqueda';
+import { prefijos as leerPrefijos, type Prefijos, textoDeAyuda } from '@/servicios/prefijos';
 import { interpolar } from '@/tools/interpolar';
 
 /** Lo que se espera entre la tecla y la consulta. */
@@ -35,6 +36,15 @@ const query = ref('');
 const results = ref<Resultado[]>([]);
 const selected = ref(0);
 const field = ref<InstanceType<typeof SearchField> | null>(null);
+
+/**
+ * Los prefijos activos, que el usuario pudo cambiar (#85). `null` hasta que el
+ * backend contesta: se piden una vez al montar —la ventana vive montada y
+ * escondida, así que están mucho antes de que alguien la abra—. Con ellos la
+ * ayuda nombra los prefijos de verdad y el autocompletado web conserva el de
+ * ruteo (#90).
+ */
+const prefijos = ref<Prefijos | null>(null);
 
 /**
  * El proceso que espera confirmación. Cerrar un proceso no pasa de una: elegirlo
@@ -55,6 +65,17 @@ const confirmMessage = computed(() =>
 	confirming.value
 		? interpolar(t('lanzador.confirmarCierre'), confirming.value.titulo, confirming.value.id)
 		: ''
+);
+
+/**
+ * La ayuda de la ventana vacía, con los prefijos activos interpolados (#90).
+ *
+ * Mientras los prefijos no llegaron se muestra la plantilla cruda: en la
+ * práctica llegan al montar, mucho antes de la primera apertura, así que es sólo
+ * una red por si el pedido fallara.
+ */
+const ayudaPrefijos = computed(() =>
+	prefijos.value ? textoDeAyuda(t('lanzador.prefijos'), prefijos.value) : t('lanzador.prefijos')
 );
 
 /** La opción marcada, para que un lector de pantalla la diga sin sacar el foco del campo. */
@@ -121,7 +142,12 @@ async function choose(index: number) {
 	// alguien que siga escribiendo es más útil que no ofrecerle nada.
 	if (result.origen === 'completar') {
 		cancelConfirm();
-		query.value = result.id;
+		// La sugerencia es el texto de adentro del buscador web —un bang como
+		// «!w »—, sin el prefijo de ruteo con que se llegó. Reemplazar el campo
+		// entero por ella lo perdería, y la próxima búsqueda iría a otro proveedor
+		// (con el `?` remapeado, a cualquiera); por eso se antepone el prefijo web
+		// activo para que el reemplazo siga enrutando a la web (#90).
+		query.value = (prefijos.value?.web ?? '') + result.id;
 		field.value?.focus();
 		await runQuery(query.value);
 		return;
@@ -247,6 +273,16 @@ onMounted(async () => {
 	await nextTick();
 	field.value?.focus();
 
+	// Una vez: los prefijos no cambian mientras la sesión vive (un cambio desde
+	// Ajustes vale en la siguiente, como las secciones). Si el pedido falla, la
+	// ayuda queda con la plantilla cruda y el reemplazo web sin prefijo —peor que
+	// con ellos, pero la ventana abre igual—.
+	try {
+		prefijos.value = await leerPrefijos();
+	} catch (error) {
+		console.error('No se pudieron leer los prefijos', error);
+	}
+
 	stopCatalogListener = await listen('catalogo-cambiado', () => runQuery(query.value));
 
 	// Cada vez que la ventana aparece. El foco hay que ponerlo de nuevo: la
@@ -313,7 +349,7 @@ onBeforeUnmount(() => {
            que no se ve es una sintaxis que no se usa: es lo que le pasó a la
            búsqueda vieja, que no tenía ni atajo. -->
       <p v-else class="px-4 py-4 text-center text-xs text-tx-muted">
-        {{ t('lanzador.prefijos') }}
+        {{ ayudaPrefijos }}
       </p>
 
       <!-- Cerrar un proceso no pasa de un Enter: este cartel dice qué se va a
