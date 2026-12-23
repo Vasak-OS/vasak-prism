@@ -5,7 +5,7 @@
 //! decide nada. Es lo que permite que escribir una letra cueste una llamada y no
 //! quinientas.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -236,16 +236,9 @@ pub fn buscar(estado: State<'_, Estado>, consulta: String, limite: Option<usize>
         fila
     });
 
-    // Los pesos del uso y las claves fijadas salen de la misma base y se leen con
-    // un solo candado: las dos cosas se necesitan para ordenar esta misma lista.
-    let (pesos, fijados) = estado
-        .uso
-        .as_ref()
-        .map(|uso| {
-            let uso = uso.lock().unwrap_or_else(|e| e.into_inner());
-            (uso.pesos(), uso.fijados())
-        })
-        .unwrap_or_default();
+    // Los pesos del uso y las claves fijadas se leen de la misma base y con un
+    // solo candado: las dos cosas se necesitan para ordenar esta misma lista.
+    let (pesos, fijados) = pesos_y_fijados(estado.uso.as_deref());
 
     let mut filas = if toca(crate::proveedores::Acotado::Aplicaciones) {
         estado.catalogo.buscar_con_uso(&consulta, limite, &pesos)
@@ -303,6 +296,22 @@ pub fn buscar(estado: State<'_, Estado>, consulta: String, limite: Option<usize>
     }
 
     rankear(filas, calculo, &fijados, limite)
+}
+
+/// Lee del registro, con una sola toma del candado, los pesos del uso y las
+/// claves fijadas: las dos salen de la misma base y las dos hacen falta para
+/// ordenar la misma lista. Sin registro, las dos vacías —ni uso ni pines—.
+///
+/// Suelta y con el registro por parámetro para poder probarse con una base en
+/// memoria, igual que `con_registro`.
+fn pesos_y_fijados(
+    uso: Option<&Mutex<frecuencia::Uso>>,
+) -> (HashMap<String, f64>, HashSet<String>) {
+    uso.map(|uso| {
+        let uso = uso.lock().unwrap_or_else(|e| e.into_inner());
+        (uso.pesos(), uso.fijados())
+    })
+    .unwrap_or_default()
 }
 
 /// Ordena la lista, pone la cuenta adelante de todo, la recorta y marca cuáles
