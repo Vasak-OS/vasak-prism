@@ -8,14 +8,14 @@
 //! # Cómo se dispara
 //!
 //! Sólo con `=` adelante, y sólo si lo primero es un **verbo** conocido
-//! (`uuid`, `sha256`, `b64d`, `ts`, `json`, `pass`…). Así `=2+2` y `=3 m a cm`
+//! (`uuid`, `sha256`, `b64d`, `url`, `ts`, `json`, `pass`…). Así `=2+2` y `=3 m a cm`
 //! siguen siendo la cuenta y la conversión de siempre: `calculo::resolver`
 //! prueba esto primero, y si el verbo no es de acá sigue su camino.
 //!
 //! # Por qué la lógica va suelta
 //!
 //! Cada utilidad es una función pura —`uuid_v4`, `sha256_hex`, `base64_decode`,
-//! `epoch_a_fecha`, `json_procesar`, `generar_password`— separada del despacho
+//! `url_encode`, `epoch_a_fecha`, `json_procesar`, `generar_password`— separada del despacho
 //! (`responder`). Es lo que deja probar un vector conocido de hash o el ida y
 //! vuelta de base64 sin armar un `Resultado` ni mirar un icono. El azar
 //! —`uuid_v4`, `generar_password`— sale de un RNG criptográfico del sistema
@@ -56,6 +56,8 @@ pub fn responder(consulta: &str) -> Option<Resultado> {
         "md5" => fila_hash(arg, hex_de::<md5::Md5>),
         "base64" | "b64" => fila_base64_codificar(arg),
         "base64d" | "b64d" => Some(fila_base64_decodificar(arg)),
+        "url" | "urlencode" => fila_url_codificar(arg),
+        "urld" | "urldecode" => Some(fila_url_decodificar(arg)),
         "ts" | "timestamp" => Some(fila_timestamp(arg)),
         "json" => fila_json(arg),
         "pass" | "password" => Some(fila_password(arg)),
@@ -119,6 +121,31 @@ pub fn base64_decode(codificado: &str) -> Result<String, String> {
         .decode(limpio.as_bytes())
         .map_err(|e| e.to_string())?;
     String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
+/// Los caracteres que **no** se codifican en una URL: letras y dígitos ASCII más
+/// los «sin reservar» de RFC 3986 (`-`, `.`, `_`, `~`). Todo lo demás —espacios,
+/// acentos, `/`, `?`, `&`…— va como `%XX`. Es el criterio de codificar un
+/// *componente*, el que deja meter un texto cualquiera dentro de una URL.
+const SIN_CODIFICAR: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// `texto` codificado para una URL (percent-encoding de componente).
+pub fn url_encode(texto: &str) -> String {
+    percent_encoding::utf8_percent_encode(texto, SIN_CODIFICAR).to_string()
+}
+
+/// El texto detrás de un percent-encoding, o `Err` si lo que decodifica no es
+/// UTF-8. Las secuencias `%XX` mal formadas se dejan tal cual —como hace la
+/// mayoría de los decodificadores de URL—: no son un error, sólo texto literal.
+pub fn url_decode(codificado: &str) -> Result<String, String> {
+    percent_encoding::percent_decode_str(codificado)
+        .decode_utf8()
+        .map(|cow| cow.into_owned())
+        .map_err(|e| e.to_string())
 }
 
 /// El epoch (segundos) de ahora, en UTC.
@@ -356,6 +383,28 @@ fn fila_base64_decodificar(arg: &str) -> Resultado {
     }
 }
 
+fn fila_url_codificar(arg: &str) -> Option<Resultado> {
+    if arg.is_empty() {
+        return None;
+    }
+    Some(copiable(url_encode(arg), "lanzador.copiar", None, ICONO_OK))
+}
+
+fn fila_url_decodificar(arg: &str) -> Resultado {
+    match url_decode(arg) {
+        Ok(texto) => copiable(texto, "lanzador.copiar", None, ICONO_OK),
+        // Como el base64 roto: se marca inválida pero copia lo que se escribió
+        // para poder corregirlo.
+        Err(_) => copiable_con_id(
+            arg.to_string(),
+            arg.to_string(),
+            "lanzador.urlInvalido",
+            None,
+            ICONO_ERROR,
+        ),
+    }
+}
+
 /// La fila del timestamp: sin argumento, el epoch de ahora; con un número, la
 /// fecha de ese epoch; con una fecha, su epoch.
 fn fila_timestamp(arg: &str) -> Resultado {
@@ -435,6 +484,24 @@ fn fila_password(arg: &str) -> Resultado {
     // uno: pedir cero caracteres no es pedir una contraseña.
     let longitud = longitud.clamp(1, 256);
     let clases = spec.map_or_else(Clases::todas, Clases::desde_spec);
+
+    // Si el largo no alcanza para una de cada clase pedida, se marca la fila
+    // inválida en vez de entregar en silencio una contraseña a la que le faltan
+    // clases: `=pass 2 luds` no puede llevar las cuatro. El dispatcher es el que
+    // decide esto; `generar_password` sigue siendo un bloque puro sin opinión.
+    // Como las demás filas de error (base64/URL/JSON), lo que se copia es lo que
+    // se escribió (`arg`), no el largo ya acotado, para poder corregirlo en el
+    // lugar.
+    let clases_pedidas = clases.grupos().len();
+    if longitud < clases_pedidas {
+        return copiable_con_id(
+            longitud.to_string(),
+            arg.to_string(),
+            "lanzador.claveCorta",
+            Some(clases_pedidas.to_string()),
+            ICONO_ERROR,
+        );
+    }
 
     // La contraseña no se registra en ningún lado: sólo va a la fila que la
     // copia.
@@ -527,6 +594,77 @@ mod tests {
         let fila = responder("b64d ***").expect("contesta igual");
         assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.base64Invalido"));
         assert_eq!(fila.id, "***");
+    }
+
+    // --- URL ---
+
+    #[test]
+    fn url_encode_codifica_reservados_y_deja_los_no_reservados() {
+        assert_eq!(url_encode("hola mundo"), "hola%20mundo");
+        assert_eq!(url_encode("a/b"), "a%2Fb");
+        assert_eq!(url_encode("a&b=c?d"), "a%26b%3Dc%3Fd");
+        assert_eq!(url_encode("-._~"), "-._~");
+        assert_eq!(url_encode("AZaz09"), "AZaz09");
+        assert_eq!(url_encode("año"), "a%C3%B1o");
+    }
+
+    #[test]
+    fn url_ida_y_vuelta_conserva_el_texto() {
+        for texto in [
+            "hola mundo",
+            "canción ñandú",
+            "a/b?c=d&e=f#g",
+            "100% seguro + más",
+            "日本語 🦀",
+            "-._~",
+        ] {
+            assert_eq!(url_decode(&url_encode(texto)), Ok(texto.to_string()));
+        }
+    }
+
+    #[test]
+    fn url_decode_de_bytes_que_no_son_utf8_da_error() {
+        assert!(url_decode("%FF").is_err());
+        assert!(url_decode("%ff").is_err());
+    }
+
+    #[test]
+    fn url_decode_deja_pasar_literal_un_porcentaje_mal_formado() {
+        assert_eq!(url_decode("%zz"), Ok("%zz".to_string()));
+        assert_eq!(url_decode("100%"), Ok("100%".to_string()));
+    }
+
+    #[test]
+    fn el_despacho_de_url_codifica_y_urld_decodifica() {
+        assert_eq!(responder("url hola mundo").unwrap().titulo, "hola%20mundo");
+        assert_eq!(
+            responder("urlencode hola mundo").unwrap().titulo,
+            "hola%20mundo"
+        );
+        assert_eq!(responder("urld hola%20mundo").unwrap().titulo, "hola mundo");
+        assert_eq!(
+            responder("urldecode hola%20mundo").unwrap().titulo,
+            "hola mundo"
+        );
+        let ida = responder("url canción ñ").unwrap().titulo;
+        assert_eq!(
+            responder(&format!("urld {ida}")).unwrap().titulo,
+            "canción ñ"
+        );
+    }
+
+    #[test]
+    fn url_sin_argumento_no_contesta() {
+        assert!(responder("url").is_none());
+        assert!(responder("urlencode").is_none());
+    }
+
+    #[test]
+    fn un_urld_con_bytes_invalidos_marca_la_fila_invalida_y_copia_lo_escrito() {
+        let fila = responder("urld %FF").expect("urld siempre contesta");
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.urlInvalido"));
+        assert_eq!(fila.id, "%FF");
+        assert_eq!(fila.titulo, "%FF");
     }
 
     // --- UUID ---
@@ -709,7 +847,13 @@ mod tests {
     fn pass_por_el_despacho_usa_el_largo_de_fabrica_y_acota_los_extremos() {
         assert_eq!(responder("pass").unwrap().titulo.chars().count(), 20);
         assert_eq!(responder("pass 12").unwrap().titulo.chars().count(), 12);
-        assert_eq!(responder("pass 0").unwrap().titulo.chars().count(), 1);
+        // 0 se acota a 1, que no alcanza para las cuatro clases por defecto: la
+        // fila es de error (`claveCorta`), no una contraseña incompleta.
+        let cero = responder("pass 0").unwrap();
+        assert_eq!(cero.subtitulo.as_deref(), Some("lanzador.claveCorta"));
+        assert_eq!(cero.titulo, "1");
+        // Lo que se copia es lo escrito, no el largo acotado.
+        assert_eq!(cero.id, "0");
         assert_eq!(responder("pass 9999").unwrap().titulo.chars().count(), 256);
         let digitos = responder("password 8 d").unwrap().titulo;
         assert_eq!(digitos.chars().count(), 8);
@@ -720,6 +864,31 @@ mod tests {
             .titulo
             .chars()
             .all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn una_password_mas_corta_que_las_clases_pedidas_se_rechaza() {
+        let fila = responder("pass 2 luds").unwrap();
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.claveCorta"));
+        assert_eq!(fila.subtitulo_dato, Some("4".to_string()));
+        assert_eq!(fila.titulo, "2");
+        assert_eq!(fila.id, "2 luds");
+    }
+
+    #[test]
+    fn una_password_justa_para_las_clases_pedidas_es_valida() {
+        let fila = responder("pass 4 luds").unwrap();
+        assert_eq!(fila.subtitulo.as_deref(), Some("lanzador.copiar"));
+        assert_eq!(fila.titulo.chars().count(), 4);
+        assert!(fila.titulo.chars().any(|c| c.is_ascii_lowercase()));
+        assert!(fila.titulo.chars().any(|c| c.is_ascii_uppercase()));
+        assert!(fila.titulo.chars().any(|c| c.is_ascii_digit()));
+        assert!(fila.titulo.chars().any(|c| !c.is_ascii_alphanumeric()));
+
+        let uno = responder("pass 1 d").unwrap();
+        assert_eq!(uno.subtitulo.as_deref(), Some("lanzador.copiar"));
+        assert_eq!(uno.titulo.chars().count(), 1);
+        assert!(uno.titulo.chars().all(|c| c.is_ascii_digit()));
     }
 
     // --- Despacho ---
