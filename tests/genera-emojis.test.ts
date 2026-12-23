@@ -7,9 +7,10 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { construir } from '../scripts/genera-emojis.mjs';
+import { cargarDatos, construir, escribir } from '../scripts/genera-emojis.mjs';
 
 const RAIZ = join(import.meta.dir, '..');
 const TSV = join(RAIZ, 'src-tauri', 'datos', 'emojis.tsv');
@@ -72,5 +73,26 @@ describe('generador de emojis', () => {
 		const version = leer(ruta('node_modules', 'emojibase-data', 'package.json')).version;
 		const esperado = `${construir({ es, en, curados, version }).join('\n')}\n`;
 		expect(readFileSync(TSV, 'utf8')).toBe(esperado);
+	});
+
+	test('cargarDatos lee de disco los datos de emojibase, los curados y la versión', () => {
+		const datos = cargarDatos();
+		expect(datos.es.length).toBeGreaterThan(0);
+		expect(datos.en.length).toBeGreaterThan(0);
+		expect(Object.keys(datos.curados.sinonimos).length).toBeGreaterThan(0);
+		expect(Object.keys(datos.curados.simbolos).length).toBeGreaterThan(0);
+		expect(typeof datos.version).toBe('string');
+		expect(construir(datos).filter((l) => !l.startsWith('# '))).toEqual(filas);
+	});
+
+	test('escribir crea el directorio y deja las líneas con un salto final', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'genera-emojis-'));
+		try {
+			const salida = join(dir, 'anidado', 'datos.tsv');
+			escribir(salida, ['a\tb', 'c\td']);
+			expect(readFileSync(salida, 'utf8')).toBe('a\tb\nc\td\n');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

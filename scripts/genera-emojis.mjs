@@ -147,15 +147,29 @@ export function construir({ es, en, curados, version }) {
   return lineas;
 }
 
-function main() {
-  const lineas = construir({
+// Junta de disco todo lo que `construir()` necesita: las dos locales de
+// emojibase, los datos curados y la versión del paquete. Separada de `main()`
+// para poder probarla.
+export function cargarDatos() {
+  return {
     es: cargarLocale("es"),
     en: cargarLocale("en"),
     curados: cargarCurados(),
     version: versionEmojibase(),
-  });
-  mkdirSync(dirname(SALIDA), { recursive: true });
-  writeFileSync(SALIDA, lineas.join("\n") + "\n", "utf8");
+  };
+}
+
+// Escribe las líneas en `salida`, creando el directorio si falta. Recibe la
+// ruta en vez de usar la constante, así una prueba escribe en un temporal sin
+// pisar el `.tsv` versionado.
+export function escribir(salida, lineas) {
+  mkdirSync(dirname(salida), { recursive: true });
+  writeFileSync(salida, lineas.join("\n") + "\n", "utf8");
+}
+
+function main() {
+  const lineas = construir(cargarDatos());
+  escribir(SALIDA, lineas);
   console.log(`Escrito ${SALIDA}: ${lineas.length - 4} entradas.`);
 }
 

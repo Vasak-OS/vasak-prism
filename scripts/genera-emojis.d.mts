@@ -1,7 +1,14 @@
 // Tipos del generador, para que las pruebas lo importen con tipos.
-export function construir(datos: {
+interface Curados {
+	sinonimos: Record<string, string[]>;
+	simbolos: Record<string, string[]>;
+}
+interface Datos {
 	es: unknown[];
 	en: unknown[];
-	curados: { sinonimos: Record<string, string[]>; simbolos: Record<string, string[]> };
+	curados: Curados;
 	version: string;
-}): string[];
+}
+export function construir(datos: Datos): string[];
+export function cargarDatos(): Datos;
+export function escribir(salida: string, lineas: string[]): void;
