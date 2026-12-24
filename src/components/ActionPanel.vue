@@ -77,6 +77,7 @@ const { t } = useI18n();
         <ListRow
           :id="actionOptionId(index)"
           role="option"
+          :aria-selected="index === selected"
           :selected="index === selected"
           :title="t(action.etiqueta)"
           truncate

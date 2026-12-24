@@ -405,67 +405,56 @@ async function close() {
 	await esconder();
 }
 
-function onKey(event: KeyboardEvent) {
-	// Ctrl+K (o Cmd+K) abre o cierra el panel de acciones secundarias de la fila
-	// marcada (#75). Va primero —y vale esté el panel abierto o no— porque también
-	// es la forma de cerrarlo. Como Ctrl+P, es una combinación con modificador;
-	// una «k» sola se escribe en el campo.
-	if ((event.ctrlKey || event.metaKey) && (event.key === 'k' || event.key === 'K')) {
-		event.preventDefault();
-		if (panelAbierto.value) {
-			cerrarPanel();
-		} else {
-			// `onKey` es sincrónico: la promesa se suelta a propósito, como el
-			// `togglePin` de más abajo; `abrirAcciones` atrapa lo suyo.
-			abrirAcciones().catch(() => {});
-		}
-		return;
-	}
+/** Una combinación con modificador (Ctrl o Cmd) y una letra, mirando la tecla sin
+ *  distinguir mayúsculas: una `k` sola se escribe en el campo, Ctrl+K no. */
+function esAtajo(event: KeyboardEvent, letra: string): boolean {
+	return (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === letra;
+}
 
-	// Con el panel abierto las teclas lo manejan a él y no a la lista: las flechas
-	// recorren las acciones, Enter ejecuta la marcada, Escape cierra el panel sin
-	// esconder la ventana. Escribir sigue llegando al campo (no pasa por acá).
+/** Abre o cierra el panel de acciones de la fila marcada (#75). */
+function alternarPanel() {
 	if (panelAbierto.value) {
-		switch (event.key) {
-			case 'ArrowDown':
-				event.preventDefault();
-				moverAccion(1);
-				break;
-			case 'ArrowUp':
-				event.preventDefault();
-				moverAccion(-1);
-				break;
-			case 'Enter':
-				event.preventDefault();
-				// Un Enter sostenido repite el evento: se ignora la repetición,
-				// como en la lista.
-				if (event.repeat) break;
-				// `onKey` es sincrónico, así que la promesa se suelta a propósito:
-				// `elegirAccion` ya atrapa lo suyo, el `.catch` es sólo para no
-				// dejar una promesa colgada (como `togglePin` y `abrirAcciones`).
-				elegirAccion(accionMarcada.value).catch(() => {});
-				break;
-			case 'Escape':
-				event.preventDefault();
-				cerrarPanel();
-				break;
-		}
-		return;
+		cerrarPanel();
+	} else {
+		// `onKey` es sincrónico: la promesa se suelta a propósito, como el
+		// `togglePin`; `abrirAcciones` atrapa lo suyo.
+		abrirAcciones().catch(() => {});
 	}
+}
 
-	// Ctrl+P (o Cmd+P) fija o suelta la fila marcada. Va antes del `switch`
-	// porque es una combinación con modificador, no una tecla suelta: una «p»
-	// sola se escribe en el campo como cualquier otra letra. Se frena el
-	// `preventDefault` por si el WebView quisiera hacer algo con la combinación.
-	if ((event.ctrlKey || event.metaKey) && (event.key === 'p' || event.key === 'P')) {
-		event.preventDefault();
-		// `onKey` es sincrónico, así que la promesa se suelta a propósito:
-		// `togglePin` ya atrapa y registra lo suyo, el `.catch` es sólo para no
-		// dejar una promesa colgada (como el `invoke(...).catch` del marco).
-		togglePin(selected.value).catch(() => {});
-		return;
+/**
+ * Las teclas con el panel de acciones abierto: las flechas recorren las acciones,
+ * Enter ejecuta la marcada, Escape cierra el panel sin esconder la ventana.
+ * Escribir sigue llegando al campo (no pasa por acá).
+ */
+function manejarTeclaDelPanel(event: KeyboardEvent) {
+	switch (event.key) {
+		case 'ArrowDown':
+			event.preventDefault();
+			moverAccion(1);
+			break;
+		case 'ArrowUp':
+			event.preventDefault();
+			moverAccion(-1);
+			break;
+		case 'Enter':
+			event.preventDefault();
+			// Un Enter sostenido repite el evento: se ignora la repetición, como
+			// en la lista.
+			if (event.repeat) break;
+			// `onKey` es sincrónico, así que la promesa se suelta a propósito:
+			// `elegirAccion` ya atrapa lo suyo.
+			elegirAccion(accionMarcada.value).catch(() => {});
+			break;
+		case 'Escape':
+			event.preventDefault();
+			cerrarPanel();
+			break;
 	}
+}
 
+/** Las teclas con el panel cerrado: navegar la lista, elegir y esconder. */
+function manejarTeclaDeLaLista(event: KeyboardEvent) {
 	switch (event.key) {
 		case 'ArrowDown':
 			event.preventDefault();
@@ -496,6 +485,32 @@ function onKey(event: KeyboardEvent) {
 			}
 			break;
 	}
+}
+
+function onKey(event: KeyboardEvent) {
+	// Ctrl+K (o Cmd+K) abre o cierra el panel de acciones secundarias (#75). Va
+	// primero —y vale esté el panel abierto o no— porque también es su cierre.
+	if (esAtajo(event, 'k')) {
+		event.preventDefault();
+		alternarPanel();
+		return;
+	}
+
+	// Con el panel abierto, las teclas lo manejan a él y no a la lista.
+	if (panelAbierto.value) {
+		manejarTeclaDelPanel(event);
+		return;
+	}
+
+	// Ctrl+P (o Cmd+P) fija o suelta la fila marcada. `onKey` es sincrónico: la
+	// promesa se suelta a propósito, `togglePin` atrapa y registra lo suyo.
+	if (esAtajo(event, 'p')) {
+		event.preventDefault();
+		togglePin(selected.value).catch(() => {});
+		return;
+	}
+
+	manejarTeclaDeLaLista(event);
 }
 
 onMounted(async () => {
