@@ -297,6 +297,13 @@ describe('panel de acciones en el lanzador', () => {
 
 		expect(opciones()).toHaveLength(0);
 		expect(view?.text()).not.toContain('lanzador.accionesVacio');
+
+		// Con el panel cerrado, Enter es la acción primaria de la fila nueva (la 1).
+		contestar('abrir', async () => undefined);
+		await press('Enter');
+
+		const abiertos = loQueSePidio.filter((call) => call.comando === 'abrir');
+		expect(abiertos.map((call) => call.args)).toEqual([{ destino: '/home/ana/otro.pdf' }]);
 	});
 
 	test('elegir una fila de proceso cierra el panel vacío y muestra la confirmación', async () => {
