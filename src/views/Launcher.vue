@@ -21,7 +21,7 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import { SearchField } from '@vasakgroup/vue-libvasak';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import ActionPanel, { ACTION_LIST_ID, actionOptionId } from '@/components/ActionPanel.vue';
 import ResultList, { RESULT_LIST_ID, resultOptionId } from '@/components/ResultList.vue';
 import {
@@ -128,6 +128,10 @@ let killPending = false;
 /** La «generación» de la interacción; cambia al escribir, resetear o confirmar
  *  otra fila, para descartar el rechazo de un pedido que ya quedó viejo. */
 let actionGen = 0;
+/** La «generación» del pedido de acciones secundarias; cambia al escribir, al
+ *  cerrar el panel o al pedir otras, para descartar una respuesta que llega tarde
+ *  y no reabrir el panel con las acciones de una fila que ya no está marcada. */
+let accionesGen = 0;
 
 async function runQuery(text: string) {
 	const mine = ++queryNumber;
@@ -303,12 +307,21 @@ async function abrirAcciones() {
 	const result = results.value[selected.value];
 	if (!result || confirming.value) return;
 
+	// La generación de este pedido: si mientras se resuelve el usuario escribe,
+	// cierra el panel o pide las de otra fila, la respuesta que llegue tarde ya no
+	// manda y no reabre el panel, como el `queryNumber` de la búsqueda.
+	const gen = ++accionesGen;
+
+	let resueltas: AccionSecundaria[];
 	try {
-		acciones.value = await accionesSecundarias(result);
+		resueltas = await accionesSecundarias(result);
 	} catch (error) {
 		console.error('No se pudieron leer las acciones', result.origen, error);
-		acciones.value = [];
+		resueltas = [];
 	}
+	if (gen !== accionesGen) return;
+
+	acciones.value = resueltas;
 	accionMarcada.value = 0;
 	panelAbierto.value = true;
 }
@@ -344,7 +357,21 @@ function cerrarPanel() {
 	panelAbierto.value = false;
 	acciones.value = [];
 	accionMarcada.value = 0;
+	// Un pedido de acciones en vuelo ya no debe reabrir el panel.
+	accionesGen++;
 }
+
+/**
+ * El panel es de la fila que estaba marcada al abrirlo. Si la marca o la lista
+ * cambian con el panel abierto —un hover emite `point`, o un cambio de catálogo
+ * rehace la búsqueda y reinicia `selected`—, sus acciones dejan de corresponder:
+ * se cierra el panel en vez de ejecutar la acción de una fila que ya no está
+ * marcada. Abrir el panel no toca `selected` ni `results`, así que esto no se
+ * dispara solo.
+ */
+watch([selected, results], () => {
+	if (panelAbierto.value) cerrarPanel();
+});
 
 /** Saca el mensaje de un rechazo de `invoke`: Tauri rechaza con la cadena que
  *  devolvió Rust, pero una prueba puede lanzar un `Error`. */
@@ -413,7 +440,10 @@ function onKey(event: KeyboardEvent) {
 				// Un Enter sostenido repite el evento: se ignora la repetición,
 				// como en la lista.
 				if (event.repeat) break;
-				elegirAccion(accionMarcada.value);
+				// `onKey` es sincrónico, así que la promesa se suelta a propósito:
+				// `elegirAccion` ya atrapa lo suyo, el `.catch` es sólo para no
+				// dejar una promesa colgada (como `togglePin` y `abrirAcciones`).
+				elegirAccion(accionMarcada.value).catch(() => {});
 				break;
 			case 'Escape':
 				event.preventDefault();

@@ -16,7 +16,8 @@ import {
 	type Resultado,
 } from '@/servicios/busqueda';
 import Launcher from '@/views/Launcher.vue';
-import { contestar, loQueSePidio, olvidarTodo } from './dobles';
+import ResultList from '@/components/ResultList.vue';
+import { contestar, emitir, loQueSePidio, olvidarTodo } from './dobles';
 
 const ESPERA_DEL_LANZADOR = 80;
 
@@ -223,6 +224,59 @@ describe('panel de acciones en el lanzador', () => {
 		} finally {
 			consola.mockRestore();
 		}
+	});
+
+	test('una respuesta tardía de las acciones no reabre el panel si se escribió mientras tanto', async () => {
+		await conUnArchivo();
+		let resolver: (acciones: AccionSecundaria[]) => void = () => {};
+		contestar(
+			'acciones_secundarias',
+			() => new Promise<AccionSecundaria[]>((listo) => (resolver = listo))
+		);
+
+		await ctrlK(); // queda esperando la respuesta
+		const campo = view?.get('input');
+		(campo?.element as HTMLInputElement).value = 'informes';
+		await campo?.trigger('input'); // onType cierra el panel
+		await settle();
+
+		resolver(ACCIONES); // y recién ahora contesta el backend
+		await settle();
+
+		expect(opciones()).toHaveLength(0);
+		expect(view?.text()).not.toContain('lanzador.accionRevelar');
+		expect(view?.text()).not.toContain('lanzador.accionesVacio');
+	});
+
+	test('mover la marca a otra fila con el panel abierto lo cierra', async () => {
+		contestar('buscar', async () => [archivo, { ...archivo, id: '/home/ana/otro.pdf', titulo: 'otro.pdf' }]);
+		contestar('acciones_secundarias', async () => ACCIONES);
+		view = mount(Launcher);
+		const campo = view.get('input');
+		(campo.element as HTMLInputElement).value = 'pdf';
+		await campo.trigger('input');
+		await dormir(ESPERA_DEL_LANZADOR);
+		await settle();
+
+		await ctrlK();
+		expect(opciones()).toHaveLength(2);
+
+		view.findComponent(ResultList).vm.$emit('point', 1); // hover sobre otra fila
+		await settle();
+
+		expect(opciones()).toHaveLength(0);
+	});
+
+	test('rehacer la búsqueda por un cambio del catálogo cierra el panel', async () => {
+		await conUnArchivo();
+		await ctrlK();
+		expect(opciones()).toHaveLength(2);
+
+		await emitir('catalogo-cambiado');
+		await dormir(ESPERA_DEL_LANZADOR);
+		await settle();
+
+		expect(opciones()).toHaveLength(0);
 	});
 
 	test('una fila sin acciones abre el panel con el aviso y Enter no ejecuta nada', async () => {
