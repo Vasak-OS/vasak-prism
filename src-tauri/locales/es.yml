@@ -45,4 +45,11 @@ lanzador:
   fijar: Fijar arriba
   soltar: Dejar de fijar
   sinRegistroUso: No se pudo guardar el anclado
+  accionesTitulo: Acciones
+  accionesVacio: No hay más acciones para este resultado
+  accionesAtajo: "Ctrl+K · Acciones"
+  accionCopiarRuta: Copiar la ruta
+  accionCopiarNombre: Copiar el nombre
+  accionRevelar: Mostrar en el gestor de archivos
+  accionCopiarDireccion: Copiar la dirección
   nada: No hay nada con ese nombre
