@@ -235,6 +235,7 @@ describe('panel de acciones en el lanzador', () => {
 		);
 
 		await ctrlK(); // queda esperando la respuesta
+		expect(comandos()).toContain('acciones_secundarias'); // el pedido sí arrancó
 		const campo = view?.get('input');
 		(campo?.element as HTMLInputElement).value = 'informes';
 		await campo?.trigger('input'); // onType cierra el panel
@@ -265,6 +266,64 @@ describe('panel de acciones en el lanzador', () => {
 		await settle();
 
 		expect(opciones()).toHaveLength(0);
+		// Cerrado, no abierto pero vacío.
+		expect(view?.text()).not.toContain('lanzador.accionesVacio');
+	});
+
+	test('cambiar la marca con el pedido pendiente no abre el panel con las acciones de la fila vieja', async () => {
+		contestar('buscar', async () => [
+			archivo,
+			{ ...archivo, id: '/home/ana/otro.pdf', titulo: 'otro.pdf' },
+		]);
+		view = mount(Launcher);
+		const campo = view.get('input');
+		(campo.element as HTMLInputElement).value = 'pdf';
+		await campo.trigger('input');
+		await dormir(ESPERA_DEL_LANZADOR);
+		await settle();
+		let resolver: (acciones: AccionSecundaria[]) => void = () => {};
+		contestar(
+			'acciones_secundarias',
+			() => new Promise<AccionSecundaria[]>((listo) => (resolver = listo))
+		);
+
+		await ctrlK(); // el panel todavía no se abrió: espera al backend
+		expect(comandos()).toContain('acciones_secundarias');
+		view.findComponent(ResultList).vm.$emit('point', 1); // cambia la fila marcada
+		await settle();
+
+		resolver(ACCIONES); // llegan las acciones de la fila A, tarde
+		await settle();
+
+		expect(opciones()).toHaveLength(0);
+		expect(view?.text()).not.toContain('lanzador.accionesVacio');
+	});
+
+	test('elegir una fila de proceso cierra el panel vacío y muestra la confirmación', async () => {
+		const proceso = {
+			...archivo,
+			id: '4242',
+			titulo: 'firefox',
+			origen: 'proceso' as const,
+		};
+		contestar('buscar', async () => [proceso]);
+		contestar('acciones_secundarias', async () => []);
+		view = mount(Launcher);
+		const campo = view.get('input');
+		(campo.element as HTMLInputElement).value = '!fire';
+		await campo.trigger('input');
+		await dormir(ESPERA_DEL_LANZADOR);
+		await settle();
+
+		await ctrlK();
+		expect(view?.text()).toContain('lanzador.accionesVacio');
+
+		view.findComponent(ResultList).vm.$emit('choose', 0); // un clic en la fila
+		await settle();
+
+		expect(view?.text()).not.toContain('lanzador.accionesVacio');
+		expect(view?.find('[role="alert"]').text()).toContain('lanzador.confirmarCierre');
+		expect(comandos()).not.toContain('matar_proceso');
 	});
 
 	test('rehacer la búsqueda por un cambio del catálogo cierra el panel', async () => {

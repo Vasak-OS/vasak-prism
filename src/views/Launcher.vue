@@ -222,6 +222,13 @@ async function choose(index: number) {
 	const result = results.value[index];
 	if (!result) return;
 
+	// Una acción primaria cierra el panel de acciones secundarias si estaba
+	// abierto —un clic en una fila llega acá con el panel abierto—: así no queda
+	// un panel (quizá vacío, para un origen sin acciones) tapando el Enter de una
+	// confirmación, e invalida de paso un pedido de acciones en vuelo. No toca la
+	// confirmación de proceso, que sigue en dos pasos.
+	cerrarPanel();
+
 	// Una fila de completar no hace nada: escribe en el campo y deja seguir. Es
 	// para cuando lo escrito todavía no alcanza —un bang a medias— y ofrecerle a
 	// alguien que siga escribiendo es más útil que no ofrecerle nada.
@@ -363,13 +370,18 @@ function cerrarPanel() {
 
 /**
  * El panel es de la fila que estaba marcada al abrirlo. Si la marca o la lista
- * cambian con el panel abierto —un hover emite `point`, o un cambio de catálogo
- * rehace la búsqueda y reinicia `selected`—, sus acciones dejan de corresponder:
- * se cierra el panel en vez de ejecutar la acción de una fila que ya no está
- * marcada. Abrir el panel no toca `selected` ni `results`, así que esto no se
- * dispara solo.
+ * cambian —un hover emite `point`, o un cambio de catálogo rehace la búsqueda y
+ * reinicia `selected`—, sus acciones dejan de corresponder a lo marcado.
+ *
+ * Se sube la generación aunque el panel todavía no esté abierto: un pedido de
+ * acciones en vuelo, hecho sobre la fila vieja, no debe abrir el panel al volver
+ * —la comprobación de `abrirAcciones` lo descarta—. Si el panel ya estaba
+ * abierto, además se cierra. Abrir el panel no toca `selected` ni `results`, así
+ * que esto no se dispara solo; moverse dentro del panel cambia `accionMarcada`,
+ * no `selected`, así que tampoco.
  */
 watch([selected, results], () => {
+	accionesGen++;
 	if (panelAbierto.value) cerrarPanel();
 });
 
