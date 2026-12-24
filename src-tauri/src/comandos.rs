@@ -14,6 +14,7 @@ use tauri::State;
 use crate::catalogo::aplicacion::Resultado;
 use crate::catalogo::{frecuencia, Catalogo};
 use crate::lanzador::comando;
+use crate::proveedores::acciones::AccionSecundaria;
 
 /// Cuántos resultados se devuelven como mucho.
 ///
@@ -141,6 +142,21 @@ pub fn esconder(app: tauri::AppHandle) {
 #[tauri::command]
 pub fn prefijos(estado: State<'_, Estado>) -> crate::proveedores::prefijos::PrefijosUi {
     estado.prefijos.para_interfaz()
+}
+
+/// Las acciones secundarias de una fila, para el panel de Ctrl+K (#75).
+///
+/// Se piden sobre la fila marcada y no con cada búsqueda: calcularlas para las
+/// cincuenta filas en cada tecla sería armar y serializar cincuenta listas para
+/// mostrar una, igual que `buscar` manda ocho y no quinientas. La fila ya vive en
+/// la ventana, así que se manda entera y vuelve resuelta.
+///
+/// No toca el estado: las acciones salen sólo de la fila —su origen y sus datos—,
+/// que es lo que hace a `acciones::secundarias` una función pura que `qa` puede
+/// probar sin levantar media aplicación.
+#[tauri::command]
+pub fn acciones_secundarias(resultado: Resultado) -> Vec<AccionSecundaria> {
+    crate::proveedores::acciones::secundarias(&resultado)
 }
 
 #[tauri::command]
@@ -1103,5 +1119,37 @@ mod tests {
         assert!(pesos.contains_key("firefox.desktop"));
         assert!(fijados.contains("firefox.desktop"));
         assert_eq!(fijados.len(), 1);
+    }
+
+    #[test]
+    fn el_comando_de_acciones_secundarias_devuelve_lo_que_resuelve_secundarias() {
+        let mut archivo = fila("/home/ana/informe.pdf", None, "informe.pdf", 100.0);
+        archivo.origen = crate::catalogo::aplicacion::Origen::Archivo;
+        assert_eq!(
+            acciones_secundarias(archivo.clone()),
+            crate::proveedores::acciones::secundarias(&archivo)
+        );
+        assert!(!acciones_secundarias(archivo).is_empty());
+    }
+
+    #[test]
+    fn la_fila_que_manda_la_ventana_con_el_campo_fijado_deserializa_a_resultado() {
+        // La ventana manda la `FilaUi` entera: el `fijado` extra no debe romper.
+        let json = serde_json::json!({
+            "id": "https://vasak.net.ar",
+            "accion": null,
+            "titulo": "vasak.net.ar",
+            "subtitulo": null,
+            "subtituloDato": null,
+            "icono": null,
+            "puntaje": 10.0,
+            "origen": "web",
+            "fijado": true,
+        });
+        let resultado: Resultado = serde_json::from_value(json).unwrap();
+        let acciones = acciones_secundarias(resultado);
+        assert_eq!(acciones.len(), 1);
+        assert_eq!(acciones[0].id, "copiar-direccion");
+        assert_eq!(acciones[0].dato, "https://vasak.net.ar");
     }
 }

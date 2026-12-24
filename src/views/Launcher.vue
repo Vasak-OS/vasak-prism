@@ -22,10 +22,14 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useI18n } from '@vasakgroup/tauri-plugin-i18n';
 import { SearchField } from '@vasakgroup/vue-libvasak';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import ActionPanel, { ACTION_LIST_ID, actionOptionId } from '@/components/ActionPanel.vue';
 import ResultList, { RESULT_LIST_ID, resultOptionId } from '@/components/ResultList.vue';
 import {
+	type AccionSecundaria,
+	accionesSecundarias,
 	buscar,
 	elegir as chooseInBackend,
+	ejecutarSecundaria,
 	esconder,
 	fijar as pinInBackend,
 	puedeFijarse,
@@ -62,6 +66,17 @@ const prefijos = ref<Prefijos | null>(null);
 const confirming = ref<Resultado | null>(null);
 
 /**
+ * El panel de acciones secundarias (#75). Cuando está abierto, las acciones de la
+ * fila marcada y cuál de ellas está apuntada; las teclas van al panel y no a la
+ * lista. `panelAbierto` y no `acciones.length > 0` porque una fila sin acciones
+ * abre el panel igual, con su mensaje de que no hay más que hacer: cerrarlo sin
+ * avisar parecería que Ctrl+K no hizo nada.
+ */
+const panelAbierto = ref(false);
+const acciones = ref<AccionSecundaria[]>([]);
+const accionMarcada = ref(0);
+
+/**
  * El error de la última acción que falló, para mostrarlo en vez de esconder la
  * ventana en silencio. Es una clave de i18n que manda el backend; vacío si no
  * hay error que mostrar.
@@ -86,10 +101,23 @@ const ayudaPrefijos = computed(() =>
 	prefijos.value ? textoDeAyuda(t('lanzador.prefijos'), prefijos.value) : t('lanzador.prefijos')
 );
 
-/** La opción marcada, para que un lector de pantalla la diga sin sacar el foco del campo. */
-const activeOptionId = computed(() =>
-	results.value.length > 0 ? resultOptionId(selected.value) : undefined
-);
+/**
+ * Qué lista maneja el campo y cuál de sus opciones está marcada, para que un
+ * lector de pantalla la diga sin sacar el foco del campo. Con el panel de acciones
+ * abierto y con acciones, lo que se recorre es el panel; si no, la lista de
+ * resultados. Un panel vacío no es un listbox: su mensaje no es una opción.
+ */
+const panelEsListbox = computed(() => panelAbierto.value && acciones.value.length > 0);
+
+const listboxId = computed(() => {
+	if (panelEsListbox.value) return ACTION_LIST_ID;
+	return results.value.length > 0 ? RESULT_LIST_ID : undefined;
+});
+
+const activeOptionId = computed(() => {
+	if (panelEsListbox.value) return actionOptionId(accionMarcada.value);
+	return results.value.length > 0 ? resultOptionId(selected.value) : undefined;
+});
 
 let queryNumber = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -125,9 +153,11 @@ async function runQuery(text: string) {
 
 function onType(text: string) {
 	query.value = text;
-	// Escribir descarta cualquier confirmación o error que haya quedado: la
-	// atención ya está en otra búsqueda.
+	// Escribir descarta cualquier confirmación o error que haya quedado, y cierra
+	// el panel de acciones: la atención ya está en otra búsqueda, y las acciones
+	// eran de la fila de antes.
 	cancelConfirm();
+	cerrarPanel();
 
 	if (timer) clearTimeout(timer);
 	timer = setTimeout(() => runQuery(query.value), DELAY);
@@ -260,6 +290,62 @@ async function togglePin(index: number) {
 	await runQuery(query.value);
 }
 
+/**
+ * Abre el panel de acciones secundarias sobre la fila marcada (#75).
+ *
+ * Las acciones las resuelve el backend —una por una, según el origen de la fila—,
+ * así que se piden recién al abrir y no en cada búsqueda: calcularlas para las
+ * cincuenta filas en cada tecla sería armar cincuenta listas para mostrar una. Con
+ * una confirmación de cierre pendiente no se abre: esa fila está en medio de otra
+ * decisión.
+ */
+async function abrirAcciones() {
+	const result = results.value[selected.value];
+	if (!result || confirming.value) return;
+
+	try {
+		acciones.value = await accionesSecundarias(result);
+	} catch (error) {
+		console.error('No se pudieron leer las acciones', result.origen, error);
+		acciones.value = [];
+	}
+	accionMarcada.value = 0;
+	panelAbierto.value = true;
+}
+
+/** Mueve la marca dentro del panel, dando la vuelta como en la lista. */
+function moverAccion(step: number) {
+	const count = acciones.value.length;
+	if (count === 0) return;
+	accionMarcada.value = (accionMarcada.value + step + count) % count;
+}
+
+/**
+ * Lleva a cabo la acción marcada y esconde la ventana.
+ *
+ * Como la acción primaria de una copia o una apertura: lo que falla va al diario
+ * —por la operación, no por el dato, que puede ser una ruta privada— y la ventana
+ * se esconde igual, porque dejarla abierta parecería que no se apretó nada.
+ */
+async function elegirAccion(index: number) {
+	const accion = acciones.value[index];
+	if (!accion) return;
+
+	try {
+		await ejecutarSecundaria(accion);
+	} catch (error) {
+		console.error('No se pudo ejecutar la acción', accion.operacion, error);
+	}
+	await close();
+}
+
+/** Cierra el panel y vuelve a la lista, sin tocar la búsqueda. */
+function cerrarPanel() {
+	panelAbierto.value = false;
+	acciones.value = [];
+	accionMarcada.value = 0;
+}
+
 /** Saca el mensaje de un rechazo de `invoke`: Tauri rechaza con la cadena que
  *  devolvió Rust, pero una prueba puede lanzar un `Error`. */
 function mensajeDeError(error: unknown): string {
@@ -280,6 +366,7 @@ function reset() {
 	results.value = [];
 	selected.value = 0;
 	cancelConfirm();
+	cerrarPanel();
 	// La consulta que estuviera en vuelo ya no interesa: si contestara después
 	// de reabrir, aparecerían los resultados de la búsqueda anterior sobre un
 	// campo vacío.
@@ -292,6 +379,50 @@ async function close() {
 }
 
 function onKey(event: KeyboardEvent) {
+	// Ctrl+K (o Cmd+K) abre o cierra el panel de acciones secundarias de la fila
+	// marcada (#75). Va primero —y vale esté el panel abierto o no— porque también
+	// es la forma de cerrarlo. Como Ctrl+P, es una combinación con modificador;
+	// una «k» sola se escribe en el campo.
+	if ((event.ctrlKey || event.metaKey) && (event.key === 'k' || event.key === 'K')) {
+		event.preventDefault();
+		if (panelAbierto.value) {
+			cerrarPanel();
+		} else {
+			// `onKey` es sincrónico: la promesa se suelta a propósito, como el
+			// `togglePin` de más abajo; `abrirAcciones` atrapa lo suyo.
+			abrirAcciones().catch(() => {});
+		}
+		return;
+	}
+
+	// Con el panel abierto las teclas lo manejan a él y no a la lista: las flechas
+	// recorren las acciones, Enter ejecuta la marcada, Escape cierra el panel sin
+	// esconder la ventana. Escribir sigue llegando al campo (no pasa por acá).
+	if (panelAbierto.value) {
+		switch (event.key) {
+			case 'ArrowDown':
+				event.preventDefault();
+				moverAccion(1);
+				break;
+			case 'ArrowUp':
+				event.preventDefault();
+				moverAccion(-1);
+				break;
+			case 'Enter':
+				event.preventDefault();
+				// Un Enter sostenido repite el evento: se ignora la repetición,
+				// como en la lista.
+				if (event.repeat) break;
+				elegirAccion(accionMarcada.value);
+				break;
+			case 'Escape':
+				event.preventDefault();
+				cerrarPanel();
+				break;
+		}
+		return;
+	}
+
 	// Ctrl+P (o Cmd+P) fija o suelta la fila marcada. Va antes del `switch`
 	// porque es una combinación con modificador, no una tecla suelta: una «p»
 	// sola se escribe en el campo como cualquier otra letra. Se frena el
@@ -394,9 +525,9 @@ onBeforeUnmount(() => {
           :model-value="query"
           :placeholder="t('lanzador.escribi')"
           :label="t('lanzador.escribi')"
-          :listbox-id="results.length > 0 ? RESULT_LIST_ID : undefined"
+          :listbox-id="listboxId"
           :active-option-id="activeOptionId"
-          :expanded="results.length > 0"
+          :expanded="results.length > 0 || panelAbierto"
           @update:model-value="onType"
           @keydown="onKey" />
       </div>
@@ -421,6 +552,16 @@ onBeforeUnmount(() => {
         {{ ayudaPrefijos }}
       </p>
 
+      <!-- El panel de acciones secundarias de la fila marcada (#75), que abre
+           Ctrl+K. Flota abajo de la lista con la forma de Once UI y el color del
+           esquema (decisión 8); la navegación con teclado la enruta la vista. -->
+      <ActionPanel
+        v-if="panelAbierto"
+        :actions="acciones"
+        :selected="accionMarcada"
+        @choose="elegirAccion"
+        @point="(index: number) => (accionMarcada = index)" />
+
       <!-- Cerrar un proceso no pasa de un Enter: este cartel dice qué se va a
            cerrar y cómo seguir o echarse atrás. El color es el `warning` del
            esquema del sistema, no uno literal (decisión 8). -->
@@ -438,6 +579,17 @@ onBeforeUnmount(() => {
         class="border-t border-ui-line-weak px-4 py-2.5 text-center text-sm text-status-error"
         role="alert">
         {{ t(actionError) }}
+      </p>
+
+      <!-- El atajo del panel de acciones, para que Ctrl+K no sea una tecla
+           escondida —una sintaxis que no se ve no se usa, lo mismo que la ayuda
+           de prefijos resuelve arriba (#75)—. Sólo con resultados y con nada más
+           compitiendo abajo: una confirmación, un error o el panel ya abierto
+           ocupan ese lugar. -->
+      <p
+        v-if="results.length > 0 && !panelAbierto && !confirming && !actionError"
+        class="border-t border-ui-line-weak px-4 py-1.5 text-center text-xs text-tx-muted">
+        {{ t('lanzador.accionesAtajo') }}
       </p>
     </div>
   </div>

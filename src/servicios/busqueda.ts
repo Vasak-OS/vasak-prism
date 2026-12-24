@@ -53,6 +53,58 @@ export function buscar(consulta: string, limite?: number): Promise<Resultado[]> 
 }
 
 /**
+ * Qué primitiva lleva a cabo una acción secundaria.
+ *
+ * El backend ya resolvió el dato, así que la ventana sólo despacha al mismo
+ * comando que usaría la acción primaria: copiar un texto o abrir una ruta.
+ */
+export type Operacion = 'copiar' | 'abrir';
+
+/**
+ * Una acción secundaria de una fila (#75): lo que se puede hacer con un resultado
+ * además de su acción primaria. La resuelve el backend —una por una, según el
+ * origen— y la ventana la pinta en el panel de Ctrl+K y la despacha.
+ */
+export interface AccionSecundaria {
+	/** Identificador estable, para la clave de la lista y las pruebas. */
+	id: string;
+	/** La **clave** de i18n de la etiqueta: el backend no sabe el idioma. */
+	etiqueta: string;
+	/** El nombre del icono en el tema, nunca una ruta. */
+	icono: string;
+	operacion: Operacion;
+	/** El dato ya resuelto que recibe la operación. */
+	dato: string;
+}
+
+/**
+ * Las acciones secundarias de una fila, para el panel de Ctrl+K.
+ *
+ * Se piden sobre la fila marcada y no con cada búsqueda: la fila ya vive acá, así
+ * que se manda entera y vuelve resuelta. Una fila sin acciones devuelve la lista
+ * vacía y la ventana no abre el panel.
+ */
+export function accionesSecundarias(resultado: Resultado): Promise<AccionSecundaria[]> {
+	return invoke<AccionSecundaria[]>('acciones_secundarias', { resultado });
+}
+
+/**
+ * Lleva a cabo una acción secundaria.
+ *
+ * El `switch` está acá, al lado de `elegir`, porque es lo que sabe de la forma de
+ * una acción; la vista sólo sabe que se eligió una. El dato ya viene resuelto del
+ * backend: la ventana no arma rutas ni nombres.
+ */
+export function ejecutarSecundaria(accion: AccionSecundaria): Promise<void> {
+	switch (accion.operacion) {
+		case 'copiar':
+			return invoke<void>('copiar', { texto: accion.dato });
+		case 'abrir':
+			return invoke<void>('abrir', { destino: accion.dato });
+	}
+}
+
+/**
  * Fija una fila para que aparezca primero cuando coincide, o la suelta.
  *
  * Es estado de uso por ítem —como la frecuencia—, no una opción de

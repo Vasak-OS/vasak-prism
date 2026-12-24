@@ -36,4 +36,11 @@ lanzador:
   fijar: Pin to top
   soltar: Unpin
   sinRegistroUso: The pin couldn't be saved
+  accionesTitulo: Actions
+  accionesVacio: No further actions for this result
+  accionesAtajo: "Ctrl+K · Actions"
+  accionCopiarRuta: Copy the path
+  accionCopiarNombre: Copy the name
+  accionRevelar: Show in the file manager
+  accionCopiarDireccion: Copy the address
   nada: Nothing by that name

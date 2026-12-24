@@ -150,6 +150,7 @@ pub fn run(mostrar_al_arrancar: bool) {
         })
         .invoke_handler(tauri::generate_handler![
             comandos::prefijos,
+            comandos::acciones_secundarias,
             comandos::buscar,
             comandos::lanzar,
             comandos::fijar,
