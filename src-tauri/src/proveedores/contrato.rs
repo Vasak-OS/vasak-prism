@@ -784,4 +784,53 @@ mod tests {
                 .is_empty());
         }
     }
+
+    #[test]
+    fn aplicaciones_reenvia_los_pesos_de_uso_al_catalogo() {
+        fn editor(nombre: &str) -> Aplicacion {
+            Aplicacion {
+                id: format!("{nombre}.desktop"),
+                nombre: nombre.to_string(),
+                generico: None,
+                comentario: None,
+                palabras: Vec::new(),
+                icono: None,
+                exec: "editor".to_string(),
+                terminal: false,
+                acciones: Vec::new(),
+                ruta: format!("/usr/share/applications/{nombre}.desktop"),
+                mtime: 0,
+            }
+        }
+
+        let mut mundo = Mundo::nuevo();
+        mundo.catalogo = Catalogo::con_aplicaciones_para_pruebas(vec![
+            editor("Editor Alfa"),
+            editor("Editor Zeta"),
+        ]);
+        let ctx = mundo.contexto();
+
+        // Sin uso empatan en puntaje y desempata el título: Alfa primero.
+        let sin_uso = mundo.catalogo.buscar_con_uso("editor", 5, &SIN_PESOS());
+        assert_eq!(sin_uso.len(), 2);
+        assert_eq!(sin_uso[0].id, "Editor Alfa.desktop");
+
+        // Con la segunda muy usada, el orden se invierte.
+        let mut pesos = HashMap::new();
+        pesos.insert("Editor Zeta.desktop".to_string(), 1.0);
+        let esperado = mundo.catalogo.buscar_con_uso("editor", 5, &pesos);
+        assert_eq!(esperado[0].id, "Editor Zeta.desktop");
+
+        for acotado in [None, Some(Acotado::Aplicaciones)] {
+            assert_eq!(
+                Aplicaciones.aportar(&ctx, "editor", acotado, &pesos, 5),
+                esperado
+            );
+        }
+        for acotado in [Some(Acotado::Archivos), Some(Acotado::Ventanas)] {
+            assert!(Aplicaciones
+                .aportar(&ctx, "editor", acotado, &pesos, 5)
+                .is_empty());
+        }
+    }
 }
