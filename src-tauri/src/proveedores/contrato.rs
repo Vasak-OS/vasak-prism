@@ -357,6 +357,7 @@ impl Proveedor for Recientes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalogo::aplicacion::Aplicacion;
     use serde_json::json;
 
     /// Un portapapeles de mentira, que siempre tiene lo mismo.
@@ -646,29 +647,66 @@ mod tests {
             .is_empty());
     }
 
-    #[test]
-    fn ventanas_y_recientes_delegan_en_su_buscador_cuando_les_toca() {
-        let mundo = Mundo::nuevo();
-        let ctx = mundo.contexto();
-        let consulta = "zzqxjk-no-existe";
+    fn una_ventana() -> ventanas::Ventana {
+        ventanas::Ventana {
+            id: "12".to_string(),
+            title: "Firefox — Wikipedia".to_string(),
+            icon: "firefox".to_string(),
+            is_minimized: false,
+        }
+    }
 
-        // Una consulta que ninguna ventana ni archivo reciente puede tener:
-        // la respuesta es la de los buscadores directos.
-        assert_eq!(
-            Ventanas.aportar(&ctx, consulta, Some(Acotado::Ventanas), &SIN_PESOS(), 5),
-            ventanas::buscar(&[], consulta, 5)
-        );
-        assert_eq!(
-            Recientes.aportar(&ctx, consulta, Some(Acotado::Archivos), &SIN_PESOS(), 5),
-            recientes::buscar(&[], consulta, 5)
-        );
-        // Sin acotar también les toca.
-        assert!(Ventanas
-            .aportar(&ctx, consulta, None, &SIN_PESOS(), 5)
-            .is_empty());
-        assert!(Recientes
-            .aportar(&ctx, consulta, None, &SIN_PESOS(), 5)
-            .is_empty());
+    fn un_reciente() -> recientes::Reciente {
+        recientes::Reciente {
+            ruta: "/home/pato/informe-final.odt".to_string(),
+            nombre: "informe-final.odt".to_string(),
+        }
+    }
+
+    #[test]
+    fn ventanas_delega_en_su_buscador_cuando_le_toca() {
+        let mut mundo = Mundo::nuevo();
+        mundo.ventanas = Mutex::new(ventanas::Cache::con_para_pruebas(vec![una_ventana()]));
+        let ctx = mundo.contexto();
+
+        let esperado = ventanas::buscar(&[una_ventana()], "firefox", 5);
+        assert!(!esperado.is_empty(), "la ventana de prueba se encuentra");
+
+        // Acotado a ventanas y sin acotar: las dos le tocan.
+        for acotado in [Some(Acotado::Ventanas), None] {
+            assert_eq!(
+                Ventanas.aportar(&ctx, "firefox", acotado, &SIN_PESOS(), 5),
+                esperado
+            );
+        }
+        // Acotado a otra cosa calla aunque la ventana coincida.
+        for acotado in [Some(Acotado::Archivos), Some(Acotado::Aplicaciones)] {
+            assert!(Ventanas
+                .aportar(&ctx, "firefox", acotado, &SIN_PESOS(), 5)
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn recientes_delega_en_su_buscador_cuando_le_toca() {
+        let mut mundo = Mundo::nuevo();
+        mundo.recientes = Mutex::new(recientes::Cache::con_para_pruebas(vec![un_reciente()]));
+        let ctx = mundo.contexto();
+
+        let esperado = recientes::buscar(&[un_reciente()], "informe", 5);
+        assert!(!esperado.is_empty(), "el reciente de prueba se encuentra");
+
+        for acotado in [Some(Acotado::Archivos), None] {
+            assert_eq!(
+                Recientes.aportar(&ctx, "informe", acotado, &SIN_PESOS(), 5),
+                esperado
+            );
+        }
+        for acotado in [Some(Acotado::Ventanas), Some(Acotado::Aplicaciones)] {
+            assert!(Recientes
+                .aportar(&ctx, "informe", acotado, &SIN_PESOS(), 5)
+                .is_empty());
+        }
     }
 
     #[test]
@@ -714,17 +752,30 @@ mod tests {
 
     #[test]
     fn aplicaciones_delega_en_el_catalogo_solo_si_le_toca() {
-        // Con un catálogo vacío no hay filas que distinguir: lo que se fija es
-        // que acotar a otra cosa no rompe y que acotar a las aplicaciones o no
-        // acotar da lo mismo que preguntarle al catálogo.
-        let mundo = Mundo::nuevo();
+        let mut mundo = Mundo::nuevo();
+        mundo.catalogo = Catalogo::con_aplicaciones_para_pruebas(vec![Aplicacion {
+            id: "firefox.desktop".to_string(),
+            nombre: "Firefox".to_string(),
+            generico: None,
+            comentario: None,
+            palabras: Vec::new(),
+            icono: None,
+            exec: "firefox".to_string(),
+            terminal: false,
+            acciones: Vec::new(),
+            ruta: "/usr/share/applications/firefox.desktop".to_string(),
+            mtime: 0,
+        }]);
         let ctx = mundo.contexto();
         let pesos = SIN_PESOS();
+
+        let esperado = mundo.catalogo.buscar_con_uso("firefox", 5, &pesos);
+        assert!(!esperado.is_empty(), "la aplicación de prueba se encuentra");
 
         for acotado in [None, Some(Acotado::Aplicaciones)] {
             assert_eq!(
                 Aplicaciones.aportar(&ctx, "firefox", acotado, &pesos, 5),
-                mundo.catalogo.buscar_con_uso("firefox", 5, &pesos)
+                esperado
             );
         }
         for acotado in [Some(Acotado::Archivos), Some(Acotado::Ventanas)] {

@@ -89,6 +89,15 @@ impl Catalogo {
         Arc::clone(&self.aplicaciones.read().unwrap_or_else(|e| e.into_inner()))
     }
 
+    /// Un catálogo que ya trae estas aplicaciones, sin escanear nada. Sólo
+    /// para las pruebas de otros módulos.
+    #[cfg(test)]
+    pub(crate) fn con_aplicaciones_para_pruebas(aplicaciones: Vec<Aplicacion>) -> Self {
+        let catalogo = Self::nuevo("es".to_string(), Vec::new(), None);
+        catalogo.reemplazar(aplicaciones);
+        catalogo
+    }
+
     fn reemplazar(&self, aplicaciones: Vec<Aplicacion>) {
         let mut guardadas = self.aplicaciones.write().unwrap_or_else(|e| e.into_inner());
         *guardadas = Arc::new(aplicaciones);

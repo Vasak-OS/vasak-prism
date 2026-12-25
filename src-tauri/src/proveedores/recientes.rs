@@ -169,6 +169,17 @@ impl Cache {
         Self::en(ruta_del_archivo())
     }
 
+    /// Una caché que ya trae esta lista y no lee ningún archivo (`ruta` en
+    /// `None`: `actualizar` no hace nada). Sólo para las pruebas de otros
+    /// módulos.
+    #[cfg(test)]
+    pub(crate) fn con_para_pruebas(lista: Vec<Reciente>) -> Self {
+        Self {
+            lista,
+            ..Self::default()
+        }
+    }
+
     /// Una caché que lee de donde se le diga.
     fn en(ruta: Option<PathBuf>) -> Self {
         let mut cache = Self {
