@@ -327,57 +327,47 @@ fn rankear(
         .collect()
 }
 
-/// Trae al frente una ventana abierta.
+/// Lleva a cabo la acción primaria de una fila.
 ///
-/// Se lo pide al escritorio, que es el único que le habla al compositor.
+/// La ventana manda la fila entera y acá se decide, por su `origen`, qué
+/// proveedor la ejecuta. Es la regla que antes vivía en el `switch` de
+/// `src/servicios/busqueda.ts`, traída a Rust para que la ventana no decida
+/// nada —como el resto de `comandos`—; el despacho de `origen` a proveedor vive
+/// en `proveedores::contrato::ejecutor_de`.
+///
+/// Asíncrono y en un hilo de bloqueo: alguna ejecución —una acción de sistema—
+/// puede esperar una autorización interactiva de polkit o recorrer la papelera,
+/// y hacerlo en el hilo de la interfaz dejaría la ventana congelada. El resto
+/// —copiar, abrir, lanzar— no espera, pero va por el mismo hilo para no partir
+/// el despacho en dos.
+///
+/// Lo que vuelve es siempre una **clave de i18n** o un detalle crudo, según el
+/// proveedor: cada uno conserva el error que daba su comando de antes.
 #[tauri::command]
-pub fn presentar_ventana(id: String) -> Result<(), String> {
-    crate::proveedores::ventanas::presentar(&id)
+pub async fn ejecutar_fila(estado: State<'_, Estado>, resultado: Resultado) -> Result<(), String> {
+    let Some(proveedor) = crate::proveedores::contrato::ejecutor_de(resultado.origen) else {
+        return Err(format!("no hay cómo ejecutar «{}»", resultado.id));
+    };
+
+    let contexto = crate::proveedores::contrato::ContextoEjecucion {
+        catalogo: Arc::clone(&estado.catalogo),
+        uso: estado.uso.clone(),
+        hay_scope: estado.hay_scope,
+    };
+
+    tauri::async_runtime::spawn_blocking(move || proveedor.ejecutar(&contexto, &resultado))
+        .await
+        .map_err(|_| "lanzador.accionSistemaFallo".to_string())?
 }
 
-/// Le manda `SIGTERM` al proceso que se eligió cerrar.
+/// Le manda `SIGTERM` al proceso cuyo PID llega como texto —es el `id` de la
+/// fila—. El núcleo de la ejecución de una fila de proceso.
 ///
-/// El PID llega como texto —es el `id` de la fila— y se parsea acá: un `id` que
-/// no es un número no cierra nada, y conviene que el error lo diga en vez de
-/// que la conversión falle muda. El resto —permisos, que ya no exista— lo
-/// cuenta `procesos::matar` con el errno (decisión 2 del taller: nunca roto).
-/// Lleva a cabo una acción de sistema curada —bloquear, cerrar sesión,
-/// suspender, hibernar, reiniciar, apagar, vaciar la papelera—.
-///
-/// El identificador llega como texto —es el `id` de la fila— y lo valida el
-/// proveedor contra su lista cerrada antes de tocar nada: uno que no sea una de
-/// las siete acciones no ejecuta nada, igual que un PID que no es número no
-/// cierra ningún proceso. La energía y el bloqueo van por logind (polkit
-/// decide); el cierre de sesión por `uwsm`; la papelera, en el disco.
-///
-/// Asíncrono y en un hilo de bloqueo: la ejecución puede esperar una
-/// autorización interactiva de polkit o recorrer la papelera borrando, y hacerlo
-/// en el hilo de la interfaz dejaría la ventana congelada mientras tanto.
-///
-/// Lo que vuelve a la interfaz es siempre una **clave de i18n**, que es lo que
-/// la ventana sabe traducir: la de un identificador inválido tal cual, y
-/// cualquier fallo de ejecución como una clave genérica, con el detalle crudo
-/// —rutas, errores de D-Bus— al diario y no a la pantalla.
-#[tauri::command]
-pub async fn ejecutar_accion_sistema(accion: String) -> Result<(), String> {
-    let resultado = tauri::async_runtime::spawn_blocking(move || {
-        crate::proveedores::sistema::ejecutar(&accion)
-    })
-    .await
-    .map_err(|_| "lanzador.accionSistemaFallo".to_string())?;
-
-    resultado.map_err(|detalle| {
-        if detalle.starts_with("lanzador.") {
-            detalle
-        } else {
-            eprintln!("acción de sistema: {detalle}");
-            "lanzador.accionSistemaFallo".to_string()
-        }
-    })
-}
-
-#[tauri::command]
-pub fn matar_proceso(pid: String) -> Result<(), String> {
+/// El PID se parsea acá: un `id` que no es un número no cierra nada, y conviene
+/// que el error lo diga en vez de que la conversión falle muda. El resto
+/// —permisos, que ya no exista— lo cuenta `procesos::matar` con el errno
+/// (decisión 2 del taller: nunca roto).
+pub(crate) fn matar_proceso(pid: &str) -> Result<(), String> {
     let pid = pid
         .trim()
         .parse::<u32>()
@@ -385,13 +375,13 @@ pub fn matar_proceso(pid: String) -> Result<(), String> {
     crate::proveedores::procesos::matar(pid)
 }
 
-/// Abre la configuración en una sección.
+/// Abre la configuración en una sección. El núcleo de la ejecución de una fila
+/// de configuración.
 ///
 /// Con el identificador como argumento, que es lo que `vasak-settings` entiende:
 /// `vasak-settings network-wifi`. Sin él abriría la portada, que para quien
 /// eligió «Wi-Fi» es lo mismo que no hacer nada.
-#[tauri::command]
-pub fn abrir_configuracion(estado: State<'_, Estado>, seccion: String) -> Result<(), String> {
+pub(crate) fn abrir_seccion(hay_scope: bool, seccion: &str) -> Result<(), String> {
     // El identificador sale del archivo que publica la configuración, pero se
     // comprueba igual antes de meterlo en una línea de comandos: son minúsculas
     // y guiones, como los nombres del router.
@@ -403,9 +393,9 @@ pub fn abrir_configuracion(estado: State<'_, Estado>, seccion: String) -> Result
         return Err(format!("«{seccion}» no es un nombre de sección"));
     }
 
-    let mut argumentos = vec!["vasak-settings".to_string(), seccion];
+    let mut argumentos = vec!["vasak-settings".to_string(), seccion.to_string()];
 
-    if estado.hay_scope {
+    if hay_scope {
         argumentos = comando::envolver_en_scope(argumentos);
     }
 
@@ -419,21 +409,27 @@ pub fn abrir_configuracion(estado: State<'_, Estado>, seccion: String) -> Result
 /// se abra no tiene que morirse con el lanzador.
 #[tauri::command]
 pub fn abrir(estado: State<'_, Estado>, destino: String) -> Result<(), String> {
-    let mut argumentos = vec!["xdg-open".to_string(), destino];
+    abrir_destino(estado.hay_scope, &destino)
+}
 
-    if estado.hay_scope {
+/// El núcleo de `abrir`, compartido con la ejecución de las filas que se abren
+/// —web, archivo, reciente—.
+pub(crate) fn abrir_destino(hay_scope: bool, destino: &str) -> Result<(), String> {
+    let mut argumentos = vec!["xdg-open".to_string(), destino.to_string()];
+
+    if hay_scope {
         argumentos = comando::envolver_en_scope(argumentos);
     }
 
     comando::lanzar(&argumentos)
 }
 
-/// Ejecuta un comando de shell.
+/// Ejecuta un comando de shell. El núcleo de la ejecución de una fila de
+/// comando.
 ///
 /// Por `sh -c` y no desarmándolo acá: quien escribe `> ls | wc -l` espera que
 /// las tuberías y las comillas signifiquen lo que significan en una shell.
-#[tauri::command]
-pub fn ejecutar(estado: State<'_, Estado>, comando_escrito: String) -> Result<(), String> {
+pub(crate) fn ejecutar_comando(hay_scope: bool, comando_escrito: &str) -> Result<(), String> {
     let comando_escrito = comando_escrito.trim();
     if comando_escrito.is_empty() {
         return Err("no hay nada que ejecutar".to_string());
@@ -445,7 +441,7 @@ pub fn ejecutar(estado: State<'_, Estado>, comando_escrito: String) -> Result<()
         comando_escrito.to_string(),
     ];
 
-    if estado.hay_scope {
+    if hay_scope {
         argumentos = comando::envolver_en_scope(argumentos);
     }
 
@@ -479,6 +475,13 @@ fn comando_copiar() -> std::process::Command {
 /// mismo.
 #[tauri::command]
 pub fn copiar(texto: String) -> Result<(), String> {
+    copiar_texto(&texto)
+}
+
+/// El núcleo de `copiar`, compartido con la ejecución de las filas que se copian
+/// —una cuenta, un emoji, un fragmento—. Toma `&str` porque quien ejecuta ya
+/// tiene el texto prestado en la fila.
+pub(crate) fn copiar_texto(texto: &str) -> Result<(), String> {
     use std::io::Write;
 
     let mut hijo = comando_copiar()
@@ -586,21 +589,28 @@ fn leer_portapapeles() -> String {
     }
 }
 
-#[tauri::command]
-pub fn lanzar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> Result<(), String> {
-    let aplicaciones = estado.catalogo.aplicaciones();
+/// Lanza una aplicación del catálogo —o una de sus acciones— y anota el uso. El
+/// núcleo de la ejecución de una fila de aplicación.
+pub(crate) fn lanzar_aplicacion(
+    catalogo: &Catalogo,
+    uso: Option<&Mutex<frecuencia::Uso>>,
+    hay_scope: bool,
+    id: &str,
+    accion: Option<&str>,
+) -> Result<(), String> {
+    let aplicaciones = catalogo.aplicaciones();
     let aplicacion = aplicaciones
         .iter()
         .find(|app| app.id == id)
         .ok_or_else(|| format!("no está la aplicación {id}"))?;
 
     // Una acción trae su propia línea; sin acción, la de la aplicación.
-    let linea = match &accion {
+    let linea = match accion {
         Some(cual) => {
             &aplicacion
                 .acciones
                 .iter()
-                .find(|una| &una.id == cual)
+                .find(|una| una.id == cual)
                 .ok_or_else(|| format!("{id} no tiene la acción {cual}"))?
                 .exec
         }
@@ -613,7 +623,7 @@ pub fn lanzar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> 
         aplicacion.icono.as_deref(),
         &aplicacion.ruta,
         aplicacion.terminal,
-        estado.hay_scope,
+        hay_scope,
     )
     .ok_or_else(|| format!("no se pudo armar el comando de {id}"))?;
 
@@ -621,11 +631,11 @@ pub fn lanzar(estado: State<'_, Estado>, id: String, accion: Option<String>) -> 
 
     // Se anota después de lanzar y no antes: lo que no se pudo abrir no cuenta
     // como usado, o el primer puesto se lo quedaría una entrada rota.
-    if let Some(uso) = &estado.uso {
+    if let Some(uso) = uso {
         let _ = uso
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .anotar(&frecuencia::clave(&id, accion.as_deref()));
+            .anotar(&frecuencia::clave(id, accion));
     }
 
     Ok(())
@@ -716,7 +726,7 @@ mod tests {
     fn matar_proceso_con_un_id_que_no_es_numero_devuelve_la_clave_de_pid_invalido() {
         for id in ["", "abc", "-5", "12x", "1.5"] {
             assert_eq!(
-                matar_proceso(id.to_string()),
+                matar_proceso(id),
                 Err("lanzador.cierrePidInvalido".to_string()),
                 "con «{id}»"
             );
@@ -727,7 +737,7 @@ mod tests {
     fn matar_proceso_con_cero_o_fuera_de_rango_devuelve_la_clave_de_pid_invalido() {
         for id in ["0", "4294967295", "2147483648"] {
             assert_eq!(
-                matar_proceso(id.to_string()),
+                matar_proceso(id),
                 Err("lanzador.cierrePidInvalido".to_string()),
                 "con «{id}»"
             );
@@ -740,7 +750,7 @@ mod tests {
             .arg("30")
             .spawn()
             .unwrap();
-        assert_eq!(matar_proceso(format!(" {} ", hijo.id())), Ok(()));
+        assert_eq!(matar_proceso(&format!(" {} ", hijo.id())), Ok(()));
         assert!(!hijo.wait().unwrap().success());
     }
 
@@ -750,7 +760,7 @@ mod tests {
         let pid = hijo.id();
         hijo.wait().unwrap();
         assert_eq!(
-            matar_proceso(pid.to_string()),
+            matar_proceso(&pid.to_string()),
             Err("lanzador.cierreYaNoExiste".to_string())
         );
     }

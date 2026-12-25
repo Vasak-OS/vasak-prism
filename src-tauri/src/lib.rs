@@ -152,16 +152,11 @@ pub fn run(mostrar_al_arrancar: bool) {
             comandos::prefijos,
             comandos::acciones_secundarias,
             comandos::buscar,
-            comandos::lanzar,
+            comandos::ejecutar_fila,
             comandos::fijar,
             comandos::soltar,
             comandos::copiar,
             comandos::abrir,
-            comandos::ejecutar,
-            comandos::abrir_configuracion,
-            comandos::ejecutar_accion_sistema,
-            comandos::presentar_ventana,
-            comandos::matar_proceso,
             comandos::esconder,
             commands::webkit::tune_webview
         ])

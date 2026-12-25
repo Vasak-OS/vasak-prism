@@ -27,17 +27,19 @@
 //! lo fijado, y una de sus ramas toca la red. Es una excepción documentada que
 //! `comandos::buscar` arma a mano, no una fila más de la lista.
 //!
-//! La **ejecución** tampoco: hoy la despacha la ventana por el `origen` de la
-//! fila (`src/servicios/busqueda.ts`), con un comando de Tauri por forma. Darle
-//! un `ejecutar` al trait sería colapsar esos comandos y reescribir ese despacho
-//! —superficie IPC y ventana—, que es justo el comportamiento visible que este
-//! refactor no toca. Queda como el paso siguiente, con su propio issue.
+//! La **ejecución** sí entra, como tercera cosa que un proveedor sabe hacer:
+//! `ejecutar` lleva a cabo la acción primaria de una fila suya —copiar, abrir,
+//! lanzar, cerrar un proceso—. El despacho que antes vivía en la ventana
+//! (`src/servicios/busqueda.ts`, un comando de Tauri por forma) se trajo acá:
+//! `ejecutor_de` mapea el `origen` de la fila a su proveedor, y
+//! `comandos::ejecutar_fila` es el único comando que la ventana llama. Así la
+//! ventana no decide nada, como el resto de `comandos`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::catalogo::aplicacion::Resultado;
-use crate::catalogo::Catalogo;
+use crate::catalogo::aplicacion::{Origen, Resultado};
+use crate::catalogo::{frecuencia, Catalogo};
 
 use super::prefijos::Prefijos;
 use super::{
@@ -81,12 +83,36 @@ pub struct Contexto<'a> {
     pub leer_portapapeles: fn() -> String,
 }
 
+/// Lo que un proveedor recibe para **ejecutar** una fila suya.
+///
+/// Es aparte del `Contexto` de búsqueda a propósito: ejecutar no lee el índice
+/// ni las cachés, sólo necesita con qué lanzar (el ámbito de systemd), el
+/// catálogo —para resolver una aplicación por su `id`— y el registro de uso
+/// —para anotar que se usó—. Y es **dueño** de lo que presta, no referencias:
+/// `comandos::ejecutar_fila` lo arma y lo mueve a un hilo de bloqueo, que no
+/// puede sostener un préstamo del `Estado`. Todo lo que lleva es `Arc` o `Copy`,
+/// así que armarlo es clonar punteros.
+pub struct ContextoEjecucion {
+    /// Con qué envolver lo que se lanza, si la sesión tiene ámbitos de systemd.
+    pub hay_scope: bool,
+    /// El catálogo de aplicaciones, para resolver una fila de aplicación.
+    pub catalogo: Arc<Catalogo>,
+    /// El registro de uso, para anotar una aplicación lanzada. `None` si no se
+    /// pudo abrir: anotar es best-effort, como en el comando de antes.
+    pub uso: Option<Arc<Mutex<frecuencia::Uso>>>,
+}
+
 /// Lo que cada proveedor del lanzador sabe hacer.
 ///
-/// Las dos fases tienen un valor por omisión: un proveedor de prefijo sólo
-/// implementa `reclamar`, uno de lista sólo `aportar`, y ninguno escribe el que
-/// no le toca.
-pub trait Proveedor {
+/// Hay tres cosas, todas con valor por omisión, y un proveedor implementa sólo
+/// las suyas: `reclamar` (fase de prefijo), `aportar` (fase de lista) y
+/// `ejecutar` (la acción primaria de una fila suya). Un proveedor de prefijo
+/// sólo implementa `reclamar`, uno de lista sólo `aportar`, y ninguno escribe el
+/// que no le toca.
+///
+/// `Send + Sync` porque `comandos::ejecutar_fila` mueve el `&'static dyn
+/// Proveedor` a un hilo de bloqueo para ejecutar sin congelar la ventana.
+pub trait Proveedor: Send + Sync {
     /// El nombre estable del proveedor. No se muestra: es para el registro y
     /// para que las pruebas puedan nombrar a cada uno sin atarse a su orden.
     fn nombre(&self) -> &'static str;
@@ -109,6 +135,18 @@ pub trait Proveedor {
         _limite: usize,
     ) -> Vec<Resultado> {
         Vec::new()
+    }
+
+    /// Lleva a cabo la acción primaria de una fila de este proveedor —copiar,
+    /// abrir, lanzar, cerrar—. El valor por omisión es para los proveedores que
+    /// no ejecutan: a `ejecutar_fila` llega sólo el que `ejecutor_de` eligió por
+    /// el `origen`, así que esto no debería dispararse.
+    fn ejecutar(&self, _ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        Err(format!(
+            "el proveedor «{}» no sabe ejecutar «{}»",
+            self.nombre(),
+            resultado.id
+        ))
     }
 }
 
@@ -140,6 +178,43 @@ pub fn combinados() -> [&'static dyn Proveedor; 6] {
     ]
 }
 
+/// Qué proveedor ejecuta una fila, por su `origen`. Es el despacho que antes
+/// vivía en el `switch` de `src/servicios/busqueda.ts`: cada forma de fila a su
+/// proveedor. Varias comparten uno —comando, web y emoji son los prefijos
+/// puros— y la cuenta tiene el suyo, aunque su búsqueda sea la excepción que
+/// `comandos::buscar` arma a mano. `Completar` no ejecuta: lo resuelve la
+/// ventana escribiendo en el campo, y nunca llega a `ejecutar_fila`.
+pub fn ejecutor_de(origen: Origen) -> Option<&'static dyn Proveedor> {
+    let proveedor: &'static dyn Proveedor = match origen {
+        Origen::Aplicacion => &Aplicaciones,
+        Origen::Archivo => &Archivos,
+        Origen::Reciente => &Recientes,
+        Origen::Ventana => &Ventanas,
+        Origen::Configuracion => &Configuracion,
+        Origen::Sistema => &Sistema,
+        Origen::Proceso => &Procesos,
+        Origen::Snippet => &Snippets,
+        Origen::Comando | Origen::Web | Origen::Emoji => &PrefijosPuros,
+        Origen::Calculo => &Cuenta,
+        Origen::Completar => return None,
+    };
+    Some(proveedor)
+}
+
+/// La cuenta —calculo o moneda—, sólo para ejecutarla. No busca ni reclama: su
+/// búsqueda es la excepción que `comandos::buscar` arma a mano y pone primera.
+/// Al elegirla se copia el resultado, como un emoji o un fragmento.
+struct Cuenta;
+impl Proveedor for Cuenta {
+    fn nombre(&self) -> &'static str {
+        "cuenta"
+    }
+
+    fn ejecutar(&self, _ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        crate::comandos::copiar_texto(&resultado.id)
+    }
+}
+
 /// Los procesos del sistema, por su prefijo. Lee `/proc` a través de la caché
 /// del estado, por eso necesita el contexto y no está en `por_prefijo`.
 struct Procesos;
@@ -152,6 +227,10 @@ impl Proveedor for Procesos {
         let resto = procesos::desprefijar(ctx.prefijos, consulta)?;
         let mut cache = ctx.procesos.lock().unwrap_or_else(|e| e.into_inner());
         Some(procesos::responder(resto, &mut cache, limite))
+    }
+
+    fn ejecutar(&self, _ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        crate::comandos::matar_proceso(&resultado.id)
     }
 }
 
@@ -186,6 +265,10 @@ impl Proveedor for Snippets {
             limite,
         ))
     }
+
+    fn ejecutar(&self, _ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        crate::comandos::copiar_texto(&resultado.id)
+    }
 }
 
 /// Los tres prefijos puros —shell, web, emoji—, que no tocan el estado. Delegan
@@ -199,6 +282,17 @@ impl Proveedor for PrefijosPuros {
 
     fn reclamar(&self, ctx: &Contexto, consulta: &str, limite: usize) -> Option<Vec<Resultado>> {
         super::por_prefijo(ctx.prefijos, ctx.buscadores, consulta, limite)
+    }
+
+    fn ejecutar(&self, ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        // Los tres prefijos puros comparten proveedor pero no acción: un comando
+        // se corre, una web se abre, un emoji se copia. El `origen` las separa.
+        match resultado.origen {
+            Origen::Comando => crate::comandos::ejecutar_comando(ctx.hay_scope, &resultado.id),
+            Origen::Web => crate::comandos::abrir_destino(ctx.hay_scope, &resultado.id),
+            Origen::Emoji => crate::comandos::copiar_texto(&resultado.id),
+            otro => Err(format!("«{otro:?}» no es un prefijo puro")),
+        }
     }
 }
 
@@ -222,6 +316,16 @@ impl Proveedor for Aplicaciones {
         } else {
             Vec::new()
         }
+    }
+
+    fn ejecutar(&self, ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        crate::comandos::lanzar_aplicacion(
+            &ctx.catalogo,
+            ctx.uso.as_deref(),
+            ctx.hay_scope,
+            &resultado.id,
+            resultado.accion.as_deref(),
+        )
     }
 }
 
@@ -259,6 +363,10 @@ impl Proveedor for Archivos {
             None => Vec::new(),
         }
     }
+
+    fn ejecutar(&self, ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        crate::comandos::abrir_destino(ctx.hay_scope, &resultado.id)
+    }
 }
 
 /// Las ventanas abiertas, para traerlas al frente.
@@ -281,6 +389,11 @@ impl Proveedor for Ventanas {
         }
         let mut cache = ctx.ventanas.lock().unwrap_or_else(|e| e.into_inner());
         ventanas::buscar(cache.lista(), consulta, limite)
+    }
+
+    fn ejecutar(&self, _ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        // Se lo pide al escritorio, que es el único que le habla al compositor.
+        ventanas::presentar(&resultado.id)
     }
 }
 
@@ -305,6 +418,10 @@ impl Proveedor for Configuracion {
         }
         configuracion::buscar(ctx.secciones, consulta, ctx.idioma, limite)
     }
+
+    fn ejecutar(&self, ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        crate::comandos::abrir_seccion(ctx.hay_scope, &resultado.id)
+    }
 }
 
 /// Las acciones de sistema curadas —energía y sesión—, que aparecen por su
@@ -327,6 +444,23 @@ impl Proveedor for Sistema {
             return Vec::new();
         }
         sistema::buscar(ctx.idioma, consulta, limite)
+    }
+
+    fn ejecutar(&self, _ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        // El `id` es la acción —«apagar», «bloquear»— y la valida `ejecutar`
+        // contra su lista cerrada. Lo que vuelve es una clave de i18n: la de un
+        // identificador inválido tal cual, y cualquier otro fallo como una clave
+        // genérica, con el detalle crudo —rutas, D-Bus— al diario y no a la
+        // pantalla. Puede esperar a polkit o recorrer la papelera, por eso
+        // `ejecutar_fila` la corre en un hilo de bloqueo.
+        sistema::ejecutar(&resultado.id).map_err(|detalle| {
+            if detalle.starts_with("lanzador.") {
+                detalle
+            } else {
+                eprintln!("acción de sistema: {detalle}");
+                "lanzador.accionSistemaFallo".to_string()
+            }
+        })
     }
 }
 
@@ -351,6 +485,10 @@ impl Proveedor for Recientes {
         }
         let mut cache = ctx.recientes.lock().unwrap_or_else(|e| e.into_inner());
         recientes::buscar(cache.lista(), consulta, limite)
+    }
+
+    fn ejecutar(&self, ctx: &ContextoEjecucion, resultado: &Resultado) -> Result<(), String> {
+        crate::comandos::abrir_destino(ctx.hay_scope, &resultado.id)
     }
 }
 
@@ -832,5 +970,112 @@ mod tests {
                 .aportar(&ctx, "editor", acotado, &pesos, 5)
                 .is_empty());
         }
+    }
+
+    /// Todos los orígenes, para que ninguno se quede sin mapear sin que nadie
+    /// se entere.
+    const TODOS_LOS_ORIGENES: [Origen; 12] = [
+        Origen::Aplicacion,
+        Origen::Calculo,
+        Origen::Comando,
+        Origen::Web,
+        Origen::Emoji,
+        Origen::Reciente,
+        Origen::Configuracion,
+        Origen::Sistema,
+        Origen::Ventana,
+        Origen::Archivo,
+        Origen::Proceso,
+        Origen::Snippet,
+    ];
+
+    /// El proveedor que el `switch` de `elegir` (frontend) mandaba a cada forma
+    /// de fila. El `match` es exhaustivo a propósito: un origen nuevo no
+    /// compila hasta que se decide quién lo ejecuta.
+    fn quien_ejecuta(origen: Origen) -> Option<&'static str> {
+        match origen {
+            Origen::Aplicacion => Some("aplicaciones"),
+            Origen::Archivo => Some("archivos"),
+            Origen::Reciente => Some("recientes"),
+            Origen::Ventana => Some("ventanas"),
+            Origen::Configuracion => Some("configuracion"),
+            Origen::Sistema => Some("sistema"),
+            Origen::Proceso => Some("procesos"),
+            Origen::Snippet => Some("snippets"),
+            Origen::Comando | Origen::Web | Origen::Emoji => Some("prefijos-puros"),
+            Origen::Calculo => Some("cuenta"),
+            Origen::Completar => None,
+        }
+    }
+
+    #[test]
+    fn cada_forma_de_fila_se_ejecuta_en_el_proveedor_de_siempre() {
+        for origen in TODOS_LOS_ORIGENES {
+            let obtenido = ejecutor_de(origen).map(|p| p.nombre());
+            assert_eq!(obtenido, quien_ejecuta(origen), "origen {origen:?}");
+        }
+    }
+
+    #[test]
+    fn el_despacho_fija_los_nombres_concretos() {
+        // Literales y no sólo el espejo de arriba: si los dos se rompen igual,
+        // esta lista es la que lo nota.
+        let casos = [
+            (Origen::Calculo, "cuenta"),
+            (Origen::Emoji, "prefijos-puros"),
+            (Origen::Snippet, "snippets"),
+            (Origen::Web, "prefijos-puros"),
+            (Origen::Reciente, "recientes"),
+            (Origen::Archivo, "archivos"),
+            (Origen::Comando, "prefijos-puros"),
+            (Origen::Ventana, "ventanas"),
+            (Origen::Proceso, "procesos"),
+            (Origen::Configuracion, "configuracion"),
+            (Origen::Sistema, "sistema"),
+            (Origen::Aplicacion, "aplicaciones"),
+        ];
+        for (origen, nombre) in casos {
+            assert_eq!(
+                ejecutor_de(origen).map(|p| p.nombre()),
+                Some(nombre),
+                "origen {origen:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn completar_no_se_ejecuta_en_el_backend() {
+        assert!(ejecutor_de(Origen::Completar).is_none());
+    }
+
+    /// Un proveedor que no implementa `ejecutar`.
+    struct Mudo;
+
+    impl Proveedor for Mudo {
+        fn nombre(&self) -> &'static str {
+            "mudo"
+        }
+    }
+
+    #[test]
+    fn un_proveedor_sin_ejecutar_devuelve_error_y_no_hace_nada() {
+        let ctx = ContextoEjecucion {
+            hay_scope: false,
+            catalogo: Arc::new(Catalogo::nuevo("es".to_string(), Vec::new(), None)),
+            uso: None,
+        };
+        let fila = Resultado {
+            id: "algo".to_string(),
+            accion: None,
+            titulo: "algo".to_string(),
+            subtitulo: None,
+            subtitulo_dato: None,
+            icono: None,
+            puntaje: 1.0,
+            origen: Origen::Aplicacion,
+        };
+        let error = Mudo.ejecutar(&ctx, &fila).unwrap_err();
+        assert!(error.contains("mudo"), "{error}");
+        assert!(error.contains("algo"), "{error}");
     }
 }

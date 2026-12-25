@@ -299,11 +299,13 @@ describe('panel de acciones en el lanzador', () => {
 		expect(view?.text()).not.toContain('lanzador.accionesVacio');
 
 		// Con el panel cerrado, Enter es la acción primaria de la fila nueva (la 1).
-		contestar('abrir', async () => undefined);
+		contestar('ejecutar_fila', async () => undefined);
 		await press('Enter');
 
-		const abiertos = loQueSePidio.filter((call) => call.comando === 'abrir');
-		expect(abiertos.map((call) => call.args)).toEqual([{ destino: '/home/ana/otro.pdf' }]);
+		const ejecutadas = loQueSePidio.filter((call) => call.comando === 'ejecutar_fila');
+		expect(ejecutadas.map((call) => call.args)).toEqual([
+			{ resultado: { ...archivo, id: '/home/ana/otro.pdf', titulo: 'otro.pdf' } },
+		]);
 	});
 
 	test('elegir una fila de proceso cierra el panel vacío y muestra la confirmación', async () => {
@@ -356,5 +358,6 @@ describe('panel de acciones en el lanzador', () => {
 
 		expect(comandos()).not.toContain('copiar');
 		expect(comandos()).not.toContain('abrir');
+		expect(comandos()).not.toContain('ejecutar_fila');
 	});
 });
