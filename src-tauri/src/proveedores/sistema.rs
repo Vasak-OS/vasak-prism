@@ -334,7 +334,8 @@ fn logind_sesion(metodo: &str) -> Result<(), String> {
 ///
 /// `uwsm stop` baja `graphical-session.target` y sus demonios en orden, igual
 /// que `vasak-desktop`. Se **espera** su resultado —esto corre en un hilo de
-/// bloqueo (ver `comandos::ejecutar_accion_sistema`), no en el de la interfaz—:
+/// bloqueo (ver `comandos::ejecutar_fila`, que despacha a `Sistema::ejecutar`),
+/// no en el de la interfaz—:
 /// si `uwsm` existe pero termina mal, no sirvió, y entonces se recae en logind
 /// en vez de dar por cerrada una sesión que sigue abierta. Si `uwsm` logra
 /// cerrar, lo normal es que se lleve este proceso antes de que `status()`

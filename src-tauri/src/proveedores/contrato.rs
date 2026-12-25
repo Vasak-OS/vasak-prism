@@ -1078,4 +1078,64 @@ mod tests {
         assert!(error.contains("mudo"), "{error}");
         assert!(error.contains("algo"), "{error}");
     }
+
+    /// Un contexto sin scope y con el catálogo vacío: alcanza para las rutas de
+    /// error, que cortan antes de lanzar, hablar con D-Bus o apagar nada.
+    fn contexto_vacio() -> ContextoEjecucion {
+        ContextoEjecucion {
+            hay_scope: false,
+            catalogo: Arc::new(Catalogo::nuevo("es".to_string(), Vec::new(), None)),
+            uso: None,
+        }
+    }
+
+    fn fila(id: &str, origen: Origen) -> Resultado {
+        Resultado {
+            id: id.to_string(),
+            accion: None,
+            titulo: id.to_string(),
+            subtitulo: None,
+            subtitulo_dato: None,
+            icono: None,
+            puntaje: 1.0,
+            origen,
+        }
+    }
+
+    #[test]
+    fn los_prefijos_puros_rechazan_un_origen_ajeno_sin_hacer_nada() {
+        let ctx = contexto_vacio();
+        let ajenos = [Origen::Archivo, Origen::Proceso, Origen::Sistema];
+        for origen in ajenos {
+            let error = PrefijosPuros
+                .ejecutar(&ctx, &fila("algo", origen))
+                .unwrap_err();
+            assert_eq!(error, format!("«{origen:?}» no es un prefijo puro"));
+        }
+        assert_eq!(
+            PrefijosPuros
+                .ejecutar(&ctx, &fila("algo", Origen::Archivo))
+                .unwrap_err(),
+            "«Archivo» no es un prefijo puro"
+        );
+    }
+
+    #[test]
+    fn una_accion_de_sistema_invalida_vuelve_como_clave_de_i18n() {
+        let error = Sistema
+            .ejecutar(
+                &contexto_vacio(),
+                &fila("no-es-una-accion", Origen::Sistema),
+            )
+            .unwrap_err();
+        assert_eq!(error, "lanzador.accionSistemaInvalida");
+    }
+
+    #[test]
+    fn lanzar_una_aplicacion_fuera_del_catalogo_devuelve_error_y_no_lanza() {
+        let error = Aplicaciones
+            .ejecutar(&contexto_vacio(), &fila("nada.desktop", Origen::Aplicacion))
+            .unwrap_err();
+        assert_eq!(error, "no está la aplicación nada.desktop");
+    }
 }

@@ -357,7 +357,15 @@ pub async fn ejecutar_fila(estado: State<'_, Estado>, resultado: Resultado) -> R
 
     tauri::async_runtime::spawn_blocking(move || proveedor.ejecutar(&contexto, &resultado))
         .await
-        .map_err(|_| "lanzador.accionSistemaFallo".to_string())?
+        .map_err(|e| {
+            // El hilo entró en pánico mientras ejecutaba la fila. Es
+            // extraordinario y no distingue origen, así que vuelve la clave de
+            // texto genérico (`accionSistemaFallo` dice «No se pudo llevar a cabo
+            // la acción», sin nombrar al sistema); pero el `JoinError` traía la
+            // causa, y descartarlo mudo dejaría el pánico sin rastro.
+            eprintln!("ejecutar_fila: el hilo de bloqueo entró en pánico: {e}");
+            "lanzador.accionSistemaFallo".to_string()
+        })?
 }
 
 /// Le manda `SIGTERM` al proceso cuyo PID llega como texto —es el `id` de la

@@ -170,7 +170,7 @@ describe('panel de acciones en el lanzador', () => {
 		const abrir = loQueSePidio.find((call) => call.comando === 'abrir');
 		expect(abrir?.args).toEqual({ destino: '/home/ana' });
 		expect(comandos()).not.toContain('copiar');
-		expect(comandos()).not.toContain('lanzar');
+		expect(comandos()).not.toContain('ejecutar_fila');
 		expect(comandos()).toContain('esconder');
 	});
 
@@ -332,7 +332,7 @@ describe('panel de acciones en el lanzador', () => {
 
 		expect(view?.text()).not.toContain('lanzador.accionesVacio');
 		expect(view?.find('[role="alert"]').text()).toContain('lanzador.confirmarCierre');
-		expect(comandos()).not.toContain('matar_proceso');
+		expect(comandos()).not.toContain('ejecutar_fila');
 	});
 
 	test('rehacer la búsqueda por un cambio del catálogo cierra el panel', async () => {
