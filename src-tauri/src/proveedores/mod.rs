@@ -31,19 +31,25 @@
 //! gramática: no hay comillas, ni un carácter nuevo, ni una tecla que aprender
 //! aparte de la que ya se aprendió.
 //!
-//! # Por qué no hay un rasgo `Proveedor`
+//! # El rasgo `Proveedor`
 //!
-//! Porque cada uno recibe algo distinto —las aplicaciones necesitan el catálogo
-//! y los pesos de uso, los recientes su lista, el resto nada— y devolver todo
-//! por la misma puerta obligaría a pasarles a todos lo que necesita el que más
-//! necesita. Con cinco funciones y un `match` se lee de arriba abajo. El rasgo
-//! va a tener sentido cuando entren los archivos (#7), que tardan y van a
-//! necesitar contestar por partes.
+//! Durante mucho tiempo no hubo uno: cada proveedor recibe algo distinto —las
+//! aplicaciones necesitan el catálogo y los pesos de uso, los recientes su
+//! lista, el resto nada— y devolver cada cosa por la misma puerta obligaba a pasarles
+//! a todos lo que necesita el que más necesita. La condición de salida estaba
+//! escrita: tendría sentido «cuando entren los archivos (#7), que tardan y van a
+//! necesitar contestar por partes». Entraron, así que el rasgo vive ahora en
+//! `contrato`: `Proveedor`, con un `Contexto` del que cada uno toma lo suyo, y
+//! dos fases —`reclamar` (prefijo exclusivo) y `aportar` (lista combinada)— que
+//! son el reparto de `comandos::buscar`, nombrado. Las funciones puras de abajo
+//! —`repartir`, `por_prefijo`— siguen siendo la implementación; el rasgo sólo
+//! las ordena.
 
 pub mod acciones;
 pub mod archivos;
 pub mod calculo;
 pub mod configuracion;
+pub mod contrato;
 pub mod desarrollo;
 pub mod emoji;
 pub mod expresion;

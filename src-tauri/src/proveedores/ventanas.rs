@@ -93,6 +93,17 @@ impl Cache {
         }
     }
 
+    /// Una caché que ya trae estas ventanas y no pregunta por D-Bus. Sólo para
+    /// las pruebas de otros módulos.
+    #[cfg(test)]
+    pub(crate) fn con_para_pruebas(ventanas: Vec<Ventana>) -> Self {
+        Self {
+            ventanas,
+            // Vigente por mucho rato: la prueba no depende de cuánto tarde.
+            preguntado: Instant::now().checked_add(Duration::from_secs(3600)),
+        }
+    }
+
     pub fn lista(&mut self) -> &[Ventana] {
         let vencida = self
             .preguntado

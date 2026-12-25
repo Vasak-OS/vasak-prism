@@ -135,38 +135,16 @@ export function puedeFijarse(origen: Origen): boolean {
 /**
  * Hace lo que corresponda con la fila elegida.
  *
- * El `switch` está acá y no en la vista porque es lo que sabe de la forma de un
- * resultado; la vista sólo sabe que se eligió uno. `completar` no llega hasta
- * acá: no hace nada en el backend, lo resuelve la vista escribiendo en el campo.
+ * Decidir qué hacer —copiar, abrir, lanzar, cerrar un proceso— es del backend:
+ * se le manda la fila entera y él la despacha por su `origen`
+ * (`proveedores::contrato::ejecutor_de`), igual que `acciones_secundarias`. La
+ * ventana ya no arma rutas ni elige comando: antes había un `switch` acá que
+ * repartía por forma, y eso vive ahora en Rust —el único lugar que sabe de la
+ * forma de un resultado—. `completar` no llega hasta acá: no hace nada en el
+ * backend, lo resuelve la vista escribiendo en el campo.
  */
 export function elegir(resultado: Resultado): Promise<void> {
-	switch (resultado.origen) {
-		case 'calculo':
-		case 'emoji':
-		case 'snippet':
-			return invoke<void>('copiar', { texto: resultado.id });
-		case 'web':
-		case 'reciente':
-		case 'archivo':
-			return invoke<void>('abrir', { destino: resultado.id });
-		case 'comando':
-			return invoke<void>('ejecutar', { comandoEscrito: resultado.id });
-		case 'ventana':
-			return invoke<void>('presentar_ventana', { id: resultado.id });
-		case 'proceso':
-			// El `id` es el PID; el backend lo parsea y le manda la señal.
-			return invoke<void>('matar_proceso', { pid: resultado.id });
-		case 'configuracion':
-			// El nombre del comando va tal cual lo declara Rust: Tauri convierte
-			// los **argumentos** de camelCase a snake_case, pero no el nombre.
-			return invoke<void>('abrir_configuracion', { seccion: resultado.id });
-		case 'sistema':
-			// El `id` es el identificador de la acción —«apagar», «bloquear»—; el
-			// backend lo valida contra su lista cerrada antes de ejecutar nada.
-			return invoke<void>('ejecutar_accion_sistema', { accion: resultado.id });
-		default:
-			return invoke<void>('lanzar', { id: resultado.id, accion: resultado.accion });
-	}
+	return invoke<void>('ejecutar_fila', { resultado });
 }
 
 /**

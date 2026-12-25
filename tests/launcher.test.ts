@@ -304,21 +304,21 @@ describe('el teclado', () => {
 	});
 
 	test('Enter lanza la elegida y esconde la ventana', async () => {
-		contestar('lanzar', async () => undefined);
+		contestar('ejecutar_fila', async () => undefined);
 		await conTres();
 
 		await press('ArrowDown');
 		await press('Enter');
 		await settle();
 
-		const launched = loQueSePidio.find((call) => call.comando === 'lanzar');
-		expect(launched?.args.id).toBe('Dos.desktop');
+		const launched = loQueSePidio.find((call) => call.comando === 'ejecutar_fila');
+		expect(launched?.args).toEqual({ resultado: row('Dos') });
 		expect(wasHidden()).toBe(true);
 	});
 
 	test('y la esconde también si el lanzamiento falla', async () => {
 		// Dejarla abierta con la consulta puesta parece que no se apretó nada.
-		contestar('lanzar', async () => {
+		contestar('ejecutar_fila', async () => {
 			throw new Error('no se pudo');
 		});
 		await conTres();
@@ -357,7 +357,7 @@ describe('el teclado', () => {
 		// Apretar Enter sobre «4» no puede intentar abrir un programa llamado
 		// «4»: la fila dice de dónde salió y eso decide qué pasa.
 		contestar('buscar', async () => [calculation('4')]);
-		contestar('copiar', async () => undefined);
+		contestar('ejecutar_fila', async () => undefined);
 		view = mount(Launcher);
 
 		await type('2+2');
@@ -366,67 +366,37 @@ describe('el teclado', () => {
 		await press('Enter');
 		await settle();
 
-		const copied = loQueSePidio.find((call) => call.comando === 'copiar');
-		expect(copied?.args.texto).toBe('4');
-		expect(loQueSePidio.filter((call) => call.comando === 'lanzar')).toHaveLength(0);
+		// Qué se hace con una cuenta lo decide el backend por el `origen` de la
+		// fila: la ventana manda la fila entera y nada más.
+		const sent = loQueSePidio.filter((call) => call.comando === 'ejecutar_fila');
+		expect(sent).toHaveLength(1);
+		expect(sent[0]?.args).toEqual({ resultado: calculation('4') });
 		expect(wasHidden()).toBe(true);
 	});
 
-	test('cada proveedor hace lo suyo al apretar Enter', async () => {
-		// La fila dice de dónde salió y eso decide qué pasa: un emoji se copia,
-		// una dirección se abre y un comando se ejecuta. Adivinar mirando la
-		// forma del resultado es como se termina con dos lugares que tienen que
-		// estar de acuerdo.
-		const scenarios = [
-			{ row: fromProvider('emoji', '🔥'), comando: 'copiar', key: 'texto', expected: '🔥' },
-			{
-				row: fromProvider('web', 'https://duckduckgo.com/?q=gatos'),
-				comando: 'abrir',
-				key: 'destino',
-				expected: 'https://duckduckgo.com/?q=gatos',
-			},
-			{
-				row: fromProvider('reciente', '/home/pato/notas.md'),
-				comando: 'abrir',
-				key: 'destino',
-				expected: '/home/pato/notas.md',
-			},
-			{
-				row: fromProvider('comando', 'systemctl --user status'),
-				comando: 'ejecutar',
-				key: 'comandoEscrito',
-				expected: 'systemctl --user status',
-			},
-			{
-				row: fromProvider('configuracion', 'network-wifi'),
-				comando: 'abrir_configuracion',
-				key: 'seccion',
-				expected: 'network-wifi',
-			},
-			{
-				row: fromProvider('ventana', '12'),
-				comando: 'presentar_ventana',
-				key: 'id',
-				expected: '12',
-			},
-			{
-				row: fromProvider('archivo', '/home/pato/notas.md'),
-				comando: 'abrir',
-				key: 'destino',
-				expected: '/home/pato/notas.md',
-			},
-			{
-				row: fromProvider('sistema', 'apagar'),
-				comando: 'ejecutar_accion_sistema',
-				key: 'accion',
-				expected: 'apagar',
-			},
+	test('cada proveedor le manda su fila entera al backend al apretar Enter', async () => {
+		// Qué hace cada forma de fila —copiar, abrir, ejecutar, cerrar— lo decide
+		// el backend por el `origen` (`ejecutor_de`, probado en Rust). La ventana
+		// no adivina nada: manda la fila tal cual y no elige comando.
+		const rows = [
+			fromProvider('emoji', '🔥'),
+			fromProvider('web', 'https://duckduckgo.com/?q=gatos'),
+			fromProvider('reciente', '/home/pato/notas.md'),
+			fromProvider('comando', 'systemctl --user status'),
+			fromProvider('configuracion', 'network-wifi'),
+			fromProvider('ventana', '12'),
+			fromProvider('archivo', '/home/pato/notas.md'),
+			fromProvider('sistema', 'apagar'),
+			fromProvider('proceso', '4242'),
+			fromProvider('snippet', 'firma'),
+			calculation('4'),
+			row('Firefox', 'nueva-ventana'),
 		];
 
-		for (const scenario of scenarios) {
+		for (const fila of rows) {
 			olvidarTodo();
-			contestar('buscar', async () => [scenario.row]);
-			contestar(scenario.comando, async () => undefined);
+			contestar('buscar', async () => [fila]);
+			contestar('ejecutar_fila', async () => undefined);
 			view?.unmount();
 			view = mount(Launcher);
 
@@ -434,13 +404,29 @@ describe('el teclado', () => {
 			await sleep(AFTER_DELAY);
 			await settle();
 			await press('Enter');
+			// Cerrar un proceso pide un segundo Enter; para el resto sobra.
+			if (fila.origen === 'proceso') {
+				await press('Enter');
+			}
 			await settle();
 
-			const request = loQueSePidio.find((call) => call.comando === scenario.comando);
-			expect(request?.args[scenario.key], `${scenario.row.origen} tenía que ir a ${scenario.comando}`).toBe(
-				scenario.expected
-			);
-			expect(loQueSePidio.filter((call) => call.comando === 'lanzar')).toHaveLength(0);
+			const sent = loQueSePidio.filter((call) => call.comando === 'ejecutar_fila');
+			expect(sent, `${fila.origen} tenía que mandarse una vez a ejecutar_fila`).toHaveLength(1);
+			expect(sent[0]?.args, fila.origen).toEqual({ resultado: fila });
+			// Los comandos sueltos de antes ya no existen.
+			for (const viejo of [
+				'lanzar',
+				'ejecutar',
+				'abrir_configuracion',
+				'presentar_ventana',
+				'ejecutar_accion_sistema',
+				'matar_proceso',
+			]) {
+				expect(
+					loQueSePidio.some((call) => call.comando === viejo),
+					`${fila.origen} no tenía que invocar ${viejo}`
+				).toBe(false);
+			}
 		}
 	});
 
@@ -448,7 +434,7 @@ describe('el teclado', () => {
 		/** Una lista con filas de proceso; el `id` es el PID. */
 		async function conProcesos(...pids: string[]) {
 			contestar('buscar', async () => pids.map((pid) => fromProvider('proceso', pid)));
-			contestar('matar_proceso', async () => undefined);
+			contestar('ejecutar_fila', async () => undefined);
 			view = mount(Launcher);
 			await type('x');
 			await sleep(AFTER_DELAY);
@@ -456,7 +442,12 @@ describe('el teclado', () => {
 		}
 
 		function killRequests() {
-			return loQueSePidio.filter((call) => call.comando === 'matar_proceso');
+			return loQueSePidio.filter((call) => call.comando === 'ejecutar_fila');
+		}
+
+		/** El PID —el `id` de la fila— que viajó en la primera orden de cierre. */
+		function killedId() {
+			return (killRequests()[0]?.args.resultado as { id: string } | undefined)?.id;
 		}
 
 		function confirmationText() {
@@ -482,7 +473,7 @@ describe('el teclado', () => {
 
 			// El `id` de la fila es el PID: va tal cual al backend, que lo parsea.
 			expect(killRequests()).toHaveLength(1);
-			expect(killRequests()[0]?.args.pid).toBe('4242');
+			expect(killedId()).toBe('4242');
 			expect(wasHidden()).toBe(true);
 		});
 
@@ -512,7 +503,7 @@ describe('el teclado', () => {
 
 		test('si el cierre falla se muestra el error y la ventana queda abierta', async () => {
 			await conProcesos('4242');
-			contestar('matar_proceso', async () => {
+			contestar('ejecutar_fila', async () => {
 				throw new Error('lanzador.cierreSinPermiso');
 			});
 
@@ -552,14 +543,14 @@ describe('el teclado', () => {
 			await press('Enter');
 			await press('Enter');
 
-			expect(killRequests()[0]?.args.pid).toBe('222');
+			expect(killedId()).toBe('222');
 		});
 
 		test('con el cierre en vuelo otro Enter no manda la señal dos veces', async () => {
 			await conProcesos('4242');
 			let soltar = () => {};
 			contestar(
-				'matar_proceso',
+				'ejecutar_fila',
 				() =>
 					new Promise<undefined>((done) => {
 						soltar = () => done(undefined);
@@ -590,7 +581,7 @@ describe('el teclado', () => {
 				return [fromProvider('proceso', cual === 1 ? '111' : '222')];
 			});
 			contestar(
-				'matar_proceso',
+				'ejecutar_fila',
 				() =>
 					new Promise<undefined>((_, rechazar) => {
 						rechazarA = () => rechazar(new Error('lanzador.cierreSinPermiso'));
@@ -604,7 +595,7 @@ describe('el teclado', () => {
 			await press('Enter');
 			await press('Enter');
 			expect(killRequests()).toHaveLength(1);
-			expect(killRequests()[0]?.args.pid).toBe('111');
+			expect(killedId()).toBe('111');
 
 			await type('b');
 			await sleep(AFTER_DELAY);
@@ -633,7 +624,7 @@ describe('el teclado', () => {
 			await press('Enter');
 
 			expect(killRequests()).toHaveLength(1);
-			expect(killRequests()[0]?.args.pid).toBe('222');
+			expect(killedId()).toBe('222');
 		});
 	});
 
@@ -647,22 +638,20 @@ describe('el teclado', () => {
 		}
 
 		test('deja la ventana abierta y muestra el error', async () => {
-			contestar('ejecutar_accion_sistema', async () => {
+			contestar('ejecutar_fila', async () => {
 				throw new Error('lanzador.accionSistemaFallo');
 			});
 			await conAccion();
 
 			await press('Enter');
 
-			expect(
-				loQueSePidio.filter((call) => call.comando === 'ejecutar_accion_sistema')
-			).toHaveLength(1);
+			expect(loQueSePidio.filter((call) => call.comando === 'ejecutar_fila')).toHaveLength(1);
 			expect(view?.find('[role="alert"]').text()).toContain('lanzador.accionSistemaFallo');
 			expect(wasHidden()).toBe(false);
 		});
 
 		test('si sale bien esconde la ventana y no hay error', async () => {
-			contestar('ejecutar_accion_sistema', async () => undefined);
+			contestar('ejecutar_fila', async () => undefined);
 			await conAccion();
 
 			await press('Enter');
@@ -674,7 +663,7 @@ describe('el teclado', () => {
 		test('un rechazo viejo no pisa lo que se escribió después', async () => {
 			let rechazar = () => {};
 			contestar(
-				'ejecutar_accion_sistema',
+				'ejecutar_fila',
 				() =>
 					new Promise<undefined>((_, no) => {
 						rechazar = () => no(new Error('lanzador.accionSistemaFallo'));
@@ -694,10 +683,10 @@ describe('el teclado', () => {
 		test('el rechazo tardío de una acción anterior no pisa el error de la siguiente', async () => {
 			const rechazos = new Map<string, (e: Error) => void>();
 			contestar(
-				'ejecutar_accion_sistema',
+				'ejecutar_fila',
 				(args) =>
 					new Promise<undefined>((_, no) => {
-						rechazos.set(String(args.accion), no);
+						rechazos.set(String((args.resultado as { id: string }).id), no);
 					})
 			);
 			contestar('buscar', async () => [
@@ -798,7 +787,7 @@ describe('el teclado', () => {
 		await press('ArrowDown');
 		await press('Enter');
 
-		expect(loQueSePidio.filter((call) => call.comando === 'lanzar')).toHaveLength(0);
+		expect(loQueSePidio.filter((call) => call.comando === 'ejecutar_fila')).toHaveLength(0);
 	});
 });
 
@@ -917,7 +906,7 @@ describe('cuando falla elegir algo que se copia', () => {
 		// lo que falló va al diario por su origen, nunca por su contenido.
 		const secreto = 'clave-privada-9f3a1c';
 		contestar('buscar', async () => [fromProvider('snippet', secreto)]);
-		contestar('copiar', async () => {
+		contestar('ejecutar_fila', async () => {
 			throw new Error('wl-copy no está');
 		});
 		const diario = spyOn(console, 'error').mockImplementation(() => {});
@@ -930,7 +919,7 @@ describe('cuando falla elegir algo que se copia', () => {
 			await press('Enter');
 			await settle();
 
-			expect(loQueSePidio.some((call) => call.comando === 'copiar')).toBe(true);
+			expect(loQueSePidio.some((call) => call.comando === 'ejecutar_fila')).toBe(true);
 			expect(diario).toHaveBeenCalled();
 			const registrado = JSON.stringify(
 				diario.mock.calls.map((args) => args.map((a) => (a instanceof Error ? a.message : a)))
