@@ -163,48 +163,33 @@ pub fn acciones_secundarias(resultado: Resultado) -> Vec<AccionSecundaria> {
 pub fn buscar(estado: State<'_, Estado>, consulta: String, limite: Option<usize>) -> Vec<FilaUi> {
     let limite = limite.unwrap_or(LIMITE).min(LIMITE);
 
-    // El prefijo de procesos va primero porque su proveedor lee el sistema y
-    // necesita la caché del estado: por eso no está en `por_prefijo`, que es
-    // puro. Igual que los otros prefijos, manda y no mezcla nada abajo.
-    if let Some(resto) = crate::proveedores::procesos::desprefijar(&estado.prefijos, &consulta) {
-        let mut cache = estado.procesos.lock().unwrap_or_else(|e| e.into_inner());
-        return sin_fijar(crate::proveedores::procesos::responder(
-            resto, &mut cache, limite,
-        ));
-    }
-
-    // Los fragmentos también se atienden acá y no en `por_prefijo`: su proveedor
-    // necesita la lista de fragmentos del estado, el reloj y el portapapeles.
-    // Como los demás prefijos, manda y no mezcla nada abajo.
-    if let Some(resto) = crate::proveedores::snippets::desprefijar(&estado.prefijos, &consulta) {
-        // El portapapeles sólo se lee si algún fragmento lo usa: así no se
-        // spawnea `wl-paste` en cada tecla de quien no tiene ningún
-        // `{portapapeles}`.
-        let portapapeles = if estado
-            .snippets
-            .lista()
-            .iter()
-            .any(|s| crate::proveedores::snippets::usa_portapapeles(&s.plantilla))
-        {
-            leer_portapapeles()
-        } else {
-            String::new()
-        };
-        return sin_fijar(crate::proveedores::snippets::responder(
-            resto,
-            &estado.snippets,
-            chrono::Local::now(),
-            &portapapeles,
-            limite,
-        ));
-    }
+    // Lo que cada proveedor toma para contestar. Son referencias prestadas del
+    // estado; `leer_portapapeles` va como puntero para que el que lo lee siga
+    // siendo de este lado y el proveedor de fragmentos sólo lo llame si hace
+    // falta.
+    let contexto = crate::proveedores::contrato::Contexto {
+        prefijos: &estado.prefijos,
+        buscadores: &estado.buscadores,
+        snippets: &estado.snippets,
+        catalogo: &estado.catalogo,
+        secciones: &estado.secciones,
+        idioma: &estado.idioma,
+        archivos: &estado.archivos,
+        ventanas: &estado.ventanas,
+        procesos: &estado.procesos,
+        recientes: &estado.recientes,
+        monedas: &estado.monedas,
+        leer_portapapeles,
+    };
 
     // Un prefijo manda: es una elección explícita de quien escribe, y mezclar
-    // aplicaciones ahí abajo sería ruido.
-    if let Some(filas) =
-        crate::proveedores::por_prefijo(&estado.prefijos, &estado.buscadores, &consulta, limite)
-    {
-        return sin_fijar(filas);
+    // aplicaciones ahí abajo sería ruido. El primero que reclama la consulta
+    // —procesos y fragmentos, que leen el sistema, antes que los prefijos puros—
+    // contesta él solo. Nada de esto se fija: es un modo explícito.
+    for proveedor in crate::proveedores::contrato::con_prefijo() {
+        if let Some(filas) = proveedor.reclamar(&contexto, &consulta, limite) {
+            return sin_fijar(filas);
+        }
     }
 
     // Y una letra con un espacio acota a uno solo. Va después de los prefijos
@@ -214,7 +199,6 @@ pub fn buscar(estado: State<'_, Estado>, consulta: String, limite: Option<usize>
         crate::proveedores::Reparto::Uno(adonde, resto) => (Some(adonde), resto.to_string()),
         crate::proveedores::Reparto::Todos(entera) => (None, entera.to_string()),
     };
-    let toca = |cual: crate::proveedores::Acotado| acotado.is_none_or(|suyo| suyo == cual);
 
     // La cuenta va primera y sin gastar nada: no toca el disco ni la red, y si
     // lo que se escribió no es una, no devuelve fila. Acotando no va: quien
@@ -260,70 +244,18 @@ pub fn buscar(estado: State<'_, Estado>, consulta: String, limite: Option<usize>
     });
 
     // Los pesos del uso y las claves fijadas se leen de la misma base y con un
-    // solo candado: las dos cosas se necesitan para ordenar esta misma lista.
+    // solo candado: las dos cosas se necesitan para ordenar esta misma lista. Se
+    // leen recién acá, después de los prefijos, para que una consulta con prefijo
+    // no toque el registro de uso.
     let (pesos, fijados) = pesos_y_fijados(estado.uso.as_deref());
 
-    let mut filas = if toca(crate::proveedores::Acotado::Aplicaciones) {
-        estado.catalogo.buscar_con_uso(&consulta, limite, &pesos)
-    } else {
-        Vec::new()
-    };
-
-    if toca(crate::proveedores::Acotado::Archivos) {
-        // El candado se toma para sacar el handle y se suelta enseguida: buscar
-        // se hace afuera.
-        let indice = {
-            let mut guardado = estado.archivos.lock().unwrap_or_else(|e| e.into_inner());
-            if guardado.is_none() {
-                *guardado =
-                    crate::proveedores::archivos::Indice::del_lugar_de_siempre().map(Arc::new);
-            }
-            guardado.clone()
-        };
-
-        if let Some(indice) = indice {
-            filas.extend(indice.buscar(&consulta, limite));
-        }
-    }
-
-    if toca(crate::proveedores::Acotado::Ventanas) {
-        let mut cache = estado.ventanas.lock().unwrap_or_else(|e| e.into_inner());
-        filas.extend(crate::proveedores::ventanas::buscar(
-            cache.lista(),
-            &consulta,
-            limite,
-        ));
-    }
-
-    if acotado.is_none() {
-        filas.extend(crate::proveedores::configuracion::buscar(
-            &estado.secciones,
-            &consulta,
-            &estado.idioma,
-            limite,
-        ));
-        // Las acciones de sistema curadas —energía y sesión—: aparecen por su
-        // nombre, sin prefijo, como una aplicación. Acotando no van: quien
-        // escribió `f ` pidió archivos.
-        filas.extend(crate::proveedores::sistema::buscar(
-            &estado.idioma,
-            &consulta,
-            limite,
-        ));
-    }
-
-    // Los recientes se leen del archivo donde el escritorio ya los anota, así
-    // que no hay nada que indexar ni que vigilar. Sólo aparecen si el nombre
-    // coincide: son archivos del usuario, no resultados que se ofrecen solos.
-    // Los recientes son archivos: acotando a archivos siguen valiendo, y
-    // acotando a otra cosa no.
-    if toca(crate::proveedores::Acotado::Archivos) {
-        let mut cache = estado.recientes.lock().unwrap_or_else(|e| e.into_inner());
-        filas.extend(crate::proveedores::recientes::buscar(
-            cache.lista(),
-            &consulta,
-            limite,
-        ));
+    // Cada proveedor combinado suma sus filas a la misma lista, en el orden del
+    // registro: ese orden es el que desempata por título, y cada uno decide
+    // adentro si lo acotado lo deja contestar. Agregar un proveedor es sumarlo al
+    // registro, no editar esto.
+    let mut filas = Vec::new();
+    for proveedor in crate::proveedores::contrato::combinados() {
+        filas.extend(proveedor.aportar(&contexto, &consulta, acotado, &pesos, limite));
     }
 
     rankear(filas, calculo, &fijados, limite)
