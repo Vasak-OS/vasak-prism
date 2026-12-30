@@ -201,6 +201,18 @@ pub fn ejecutor_de(origen: Origen) -> Option<&'static dyn Proveedor> {
     Some(proveedor)
 }
 
+/// Si la fila de este `origen`, al ejecutarse, **copia** al portapapeles —un
+/// emoji, un cálculo, un fragmento—. Es lo único que se puede pegar en la
+/// ventana enfocada (#84).
+///
+/// Vive acá, al lado de `ejecutor_de`, porque es la contraparte del despacho:
+/// son exactamente los tres `origen` cuyo `ejecutar` llama a
+/// `comandos::copiar_texto`. Cambiar cuál copia obliga a tocar las dos cosas, y
+/// una prueba fija que sea este conjunto y no otro.
+pub fn copia(origen: Origen) -> bool {
+    matches!(origen, Origen::Emoji | Origen::Calculo | Origen::Snippet)
+}
+
 /// La cuenta —calculo o moneda—, sólo para ejecutarla. No busca ni reclama: su
 /// búsqueda es la excepción que `comandos::buscar` arma a mano y pone primera.
 /// Al elegirla se copia el resultado, como un emoji o un fragmento.

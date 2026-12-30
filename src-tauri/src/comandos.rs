@@ -109,6 +109,12 @@ pub struct Estado {
     /// siguiente. Si la configuración falta o está mal, la lista queda vacía
     /// (ver `proveedores::snippets`).
     pub snippets: crate::proveedores::snippets::Snippets,
+    /// Si el pegado en la ventana enfocada está activado (#84), leído de
+    /// `vasak.conf` una vez al arrancar. Opt-in: de fábrica apagado, porque
+    /// inyecta entrada sintética y necesita un ayudante externo. Con él apagado
+    /// —o sin ayudante— se cae a sólo copiar, el comportamiento de siempre (ver
+    /// `crate::pegar`).
+    pub pegar_en_foco: bool,
     /// Los archivos abiertos hace poco. La caché los relee sola cuando el
     /// archivo del escritorio cambia; el candado es porque Tauri atiende cada
     /// comando en su propio hilo.
@@ -341,10 +347,17 @@ fn rankear(
 /// —copiar, abrir, lanzar— no espera, pero va por el mismo hilo para no partir
 /// el despacho en dos.
 ///
-/// Lo que vuelve es siempre una **clave de i18n** o un detalle crudo, según el
-/// proveedor: cada uno conserva el error que daba su comando de antes.
+/// En caso de error vuelve siempre una **clave de i18n** o un detalle crudo,
+/// según el proveedor: cada uno conserva el error que daba su comando de antes.
+/// En caso de éxito vuelve si la fila **copió** algo pegable en la ventana
+/// enfocada (#84) —un emoji, un cálculo, un fragmento—: con eso la ventana sabe
+/// si, tras esconder la barra, pedir el pegado. Lo decide `contrato::copia` por
+/// el `origen`, no la ventana.
 #[tauri::command]
-pub async fn ejecutar_fila(estado: State<'_, Estado>, resultado: Resultado) -> Result<(), String> {
+pub async fn ejecutar_fila(
+    estado: State<'_, Estado>,
+    resultado: Resultado,
+) -> Result<bool, String> {
     let Some(proveedor) = crate::proveedores::contrato::ejecutor_de(resultado.origen) else {
         return Err(format!("no hay cómo ejecutar «{}»", resultado.id));
     };
@@ -354,6 +367,11 @@ pub async fn ejecutar_fila(estado: State<'_, Estado>, resultado: Resultado) -> R
         uso: estado.uso.clone(),
         hay_scope: estado.hay_scope,
     };
+
+    // El origen se guarda antes de mover la fila al hilo: con él se decide, al
+    // volver, si lo que se ejecutó copió algo pegable (#84). `Origen` es `Copy`,
+    // así que esto no le saca nada a la fila.
+    let origen = resultado.origen;
 
     tauri::async_runtime::spawn_blocking(move || proveedor.ejecutar(&contexto, &resultado))
         .await
@@ -366,6 +384,25 @@ pub async fn ejecutar_fila(estado: State<'_, Estado>, resultado: Resultado) -> R
             eprintln!("ejecutar_fila: el hilo de bloqueo entró en pánico: {e}");
             "lanzador.accionSistemaFallo".to_string()
         })?
+        .map(|()| crate::proveedores::contrato::copia(origen))
+}
+
+/// Pega el último resultado copiado en la ventana que tenía el foco (#84).
+///
+/// La ventana lo pide después de esconder la barra, y sólo para una fila que
+/// copió —cuando el compositor ya le devolvió el foco a la ventana de antes—.
+/// Acá se decide si hay con qué: si el toggle está apagado o no hay un ayudante
+/// (`wtype`/`ydotool`) instalado, no hace nada —el texto ya quedó en el
+/// portapapeles, que es el comportamiento de siempre—. No devuelve error: un
+/// pegado que no se pudo hacer no es una falla que mostrar, es el fallback.
+#[tauri::command]
+pub fn pegar_en_foco(estado: State<'_, Estado>) {
+    if !estado.pegar_en_foco {
+        return;
+    }
+    if let Some(ayudante) = crate::pegar::Ayudante::detectar() {
+        ayudante.inyectar();
+    }
 }
 
 /// Le manda `SIGTERM` al proceso cuyo PID llega como texto —es el `id` de la

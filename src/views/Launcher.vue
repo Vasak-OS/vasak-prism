@@ -31,6 +31,7 @@ import {
 	elegir as chooseInBackend,
 	ejecutarSecundaria,
 	esconder,
+	pegarEnFoco,
 	fijar as pinInBackend,
 	puedeFijarse,
 	type Resultado,
@@ -265,8 +266,9 @@ async function choose(index: number) {
 	if (result.origen === 'sistema') actionGen++;
 	const gen = actionGen;
 
+	let copio = false;
 	try {
-		await chooseInBackend(result);
+		copio = await chooseInBackend(result);
 	} catch (error) {
 		if (manejarFallo(result, gen, error)) return;
 	} finally {
@@ -274,6 +276,15 @@ async function choose(index: number) {
 	}
 
 	await close();
+
+	// Una fila que copió —un emoji, un cálculo, un fragmento— se pega en la
+	// ventana que tenía el foco, recién ahora que la barra ya se escondió y el
+	// compositor le devolvió el foco (#84). Va después de `close` a propósito: con
+	// la barra visible el pegado caería en el lanzador. Se pide sólo cuando de
+	// verdad hubo algo que copiar; si el copiado falló, `copio` quedó en `false` y
+	// no se pega nada (no hay qué). El backend decide si hay con qué pegar —el
+	// toggle y el ayudante—: si no, el texto ya quedó copiado, como siempre.
+	if (copio) await pegarEnFoco();
 }
 
 /**
