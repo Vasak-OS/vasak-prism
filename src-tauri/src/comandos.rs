@@ -391,16 +391,16 @@ pub async fn ejecutar_fila(
 ///
 /// La ventana lo pide después de esconder la barra, y sólo para una fila que
 /// copió —cuando el compositor ya le devolvió el foco a la ventana de antes—.
-/// Acá se decide si hay con qué: si el toggle está apagado o no hay un ayudante
-/// (`wtype`/`ydotool`) instalado, no hace nada —el texto ya quedó en el
-/// portapapeles, que es el comportamiento de siempre—. No devuelve error: un
-/// pegado que no se pudo hacer no es una falla que mostrar, es el fallback.
+/// Si hay con qué pegar —el toggle prendido y un ayudante (`wtype`/`ydotool`)
+/// instalado— lo decide `pegar::ayudante_para_pegar`, que es la puerta cubierta
+/// por pruebas; si no, no hace nada —el texto ya quedó en el portapapeles, que
+/// es el comportamiento de siempre—. No devuelve error: un pegado que no se pudo
+/// hacer no es una falla que mostrar, es el fallback.
 #[tauri::command]
 pub fn pegar_en_foco(estado: State<'_, Estado>) {
-    if !estado.pegar_en_foco {
-        return;
-    }
-    if let Some(ayudante) = crate::pegar::Ayudante::detectar() {
+    if let Some(ayudante) =
+        crate::pegar::ayudante_para_pegar(estado.pegar_en_foco, crate::pegar::Ayudante::detectar())
+    {
         ayudante.inyectar();
     }
 }

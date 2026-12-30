@@ -510,6 +510,72 @@ mod tests {
     use crate::catalogo::aplicacion::Aplicacion;
     use serde_json::json;
 
+    /// Todas las variantes de `Origen`. El `match` sin comodín obliga a tocar
+    /// esta lista al agregar un origen: si no, no compila, y la prueba de `copia`
+    /// no se queda sin mirarlo.
+    fn todos_los_origenes() -> Vec<Origen> {
+        let todos = vec![
+            Origen::Aplicacion,
+            Origen::Calculo,
+            Origen::Comando,
+            Origen::Web,
+            Origen::Emoji,
+            Origen::Reciente,
+            Origen::Configuracion,
+            Origen::Sistema,
+            Origen::Ventana,
+            Origen::Archivo,
+            Origen::Proceso,
+            Origen::Snippet,
+            Origen::Completar,
+        ];
+        for origen in &todos {
+            match origen {
+                Origen::Aplicacion
+                | Origen::Calculo
+                | Origen::Comando
+                | Origen::Web
+                | Origen::Emoji
+                | Origen::Reciente
+                | Origen::Configuracion
+                | Origen::Sistema
+                | Origen::Ventana
+                | Origen::Archivo
+                | Origen::Proceso
+                | Origen::Snippet
+                | Origen::Completar => {}
+            }
+        }
+        todos
+    }
+
+    #[test]
+    fn copia_es_exactamente_emoji_calculo_y_snippet() {
+        let copian: Vec<Origen> = todos_los_origenes()
+            .into_iter()
+            .filter(|o| copia(*o))
+            .collect();
+        assert_eq!(copian, [Origen::Calculo, Origen::Emoji, Origen::Snippet]);
+    }
+
+    #[test]
+    fn las_filas_que_abren_lanzan_o_cierran_no_se_pegan() {
+        for origen in [
+            Origen::Aplicacion,
+            Origen::Comando,
+            Origen::Web,
+            Origen::Reciente,
+            Origen::Configuracion,
+            Origen::Sistema,
+            Origen::Ventana,
+            Origen::Archivo,
+            Origen::Proceso,
+            Origen::Completar,
+        ] {
+            assert!(!copia(origen), "{origen:?} no copia, no se pega");
+        }
+    }
+
     /// Un portapapeles de mentira, que siempre tiene lo mismo.
     fn portapapeles_falso() -> String {
         "PEGADO".to_string()

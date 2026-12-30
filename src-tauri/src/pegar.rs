@@ -139,6 +139,23 @@ impl Ayudante {
     }
 }
 
+/// Qué ayudante usar para pegar, o `None` si no hay que pegar.
+///
+/// Reúne las dos condiciones del opt-in en un solo lugar testeable, la puerta de
+/// seguridad de la feature: con el toggle apagado no se pega aunque haya
+/// ayudante, y sin ayudante no se pega aunque esté prendido. En los dos casos el
+/// texto ya quedó copiado —el fallback de siempre—, así que no pegar nunca
+/// pierde el dato. Que el comando `pegar_en_foco` sea un cascarón sobre esto
+/// deja cubierto por pruebas el único punto que decide inyectar entrada
+/// sintética.
+pub fn ayudante_para_pegar(activado: bool, ayudante: Option<Ayudante>) -> Option<Ayudante> {
+    if activado {
+        ayudante
+    } else {
+        None
+    }
+}
+
 /// El PATH del entorno, o vacío si no está.
 fn ruta_del_entorno() -> std::ffi::OsString {
     std::env::var_os("PATH").unwrap_or_default()
@@ -202,4 +219,211 @@ pub fn desde_vasak_conf(conf: &serde_json::Value) -> bool {
         .and_then(|launcher| launcher.get(CLAVE))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(POR_DEFECTO)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    /// Un directorio temporal propio de la prueba, vacío al empezar y borrado al
+    /// soltarse. El nombre lleva el pid y la etiqueta: dos pruebas en paralelo
+    /// no se pisan.
+    struct DirTemporal(PathBuf);
+
+    impl DirTemporal {
+        fn nuevo(etiqueta: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "vasak-prism-pegar-{}-{etiqueta}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("no se pudo crear el dir temporal");
+            DirTemporal(dir)
+        }
+
+        /// Un archivo vacío con ese nombre, como un binario instalado.
+        fn con_binario(self, nombre: &str) -> Self {
+            std::fs::write(self.0.join(nombre), b"").expect("no se pudo crear el archivo");
+            self
+        }
+
+        fn path(&self) -> OsString {
+            self.0.clone().into_os_string()
+        }
+    }
+
+    impl Drop for DirTemporal {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn args_de(comando: &Command) -> Vec<String> {
+        comando
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn comando_pegar_de_wtype_manda_ctrl_v_y_no_lleva_texto() {
+        let comando = Ayudante::Wtype.comando_pegar();
+        assert_eq!(comando.get_program(), "wtype");
+        // Mantener ctrl, apretar `v`, soltar ctrl: el texto va por el
+        // portapapeles, no por argumento.
+        assert_eq!(args_de(&comando), ["-M", "ctrl", "-k", "v", "-m", "ctrl"]);
+    }
+
+    #[test]
+    fn comando_pegar_de_ydotool_manda_ctrl_v_por_keycodes() {
+        let comando = Ayudante::Ydotool.comando_pegar();
+        assert_eq!(comando.get_program(), "ydotool");
+        assert_eq!(args_de(&comando), ["key", "29:1", "47:1", "47:0", "29:0"]);
+    }
+
+    #[test]
+    fn detectar_encuentra_wtype_cuando_es_el_unico() {
+        let dir = DirTemporal::nuevo("solo-wtype").con_binario("wtype");
+        assert_eq!(Ayudante::detectar_en(&dir.path()), Some(Ayudante::Wtype));
+    }
+
+    #[test]
+    fn detectar_encuentra_ydotool_cuando_es_el_unico() {
+        let dir = DirTemporal::nuevo("solo-ydotool").con_binario("ydotool");
+        assert_eq!(Ayudante::detectar_en(&dir.path()), Some(Ayudante::Ydotool));
+    }
+
+    #[test]
+    fn detectar_prefiere_wtype_si_estan_los_dos() {
+        let dir = DirTemporal::nuevo("ambos")
+            .con_binario("ydotool")
+            .con_binario("wtype");
+        assert_eq!(Ayudante::detectar_en(&dir.path()), Some(Ayudante::Wtype));
+    }
+
+    #[test]
+    fn detectar_sin_ayudante_devuelve_none_y_se_cae_a_solo_copiar() {
+        let dir = DirTemporal::nuevo("ninguno").con_binario("otra-cosa");
+        assert_eq!(Ayudante::detectar_en(&dir.path()), None);
+        assert_eq!(Ayudante::detectar_en(std::ffi::OsStr::new("")), None);
+    }
+
+    #[test]
+    fn detectar_recorre_todos_los_directorios_del_path() {
+        let vacio = DirTemporal::nuevo("path-vacio");
+        let con = DirTemporal::nuevo("path-con").con_binario("ydotool");
+        let path = std::env::join_paths([vacio.0.clone(), con.0.clone()]).unwrap();
+        assert_eq!(Ayudante::detectar_en(&path), Some(Ayudante::Ydotool));
+    }
+
+    #[test]
+    fn la_puerta_no_pega_con_el_toggle_apagado_aunque_haya_ayudante() {
+        assert_eq!(ayudante_para_pegar(false, Some(Ayudante::Wtype)), None);
+        assert_eq!(ayudante_para_pegar(false, Some(Ayudante::Ydotool)), None);
+    }
+
+    #[test]
+    fn la_puerta_no_pega_sin_ayudante_aunque_el_toggle_este_prendido() {
+        assert_eq!(ayudante_para_pegar(true, None), None);
+    }
+
+    #[test]
+    fn la_puerta_no_pega_con_el_toggle_apagado_y_sin_ayudante() {
+        assert_eq!(ayudante_para_pegar(false, None), None);
+    }
+
+    #[test]
+    fn la_puerta_deja_pasar_al_ayudante_con_el_toggle_prendido() {
+        assert_eq!(
+            ayudante_para_pegar(true, Some(Ayudante::Wtype)),
+            Some(Ayudante::Wtype)
+        );
+        assert_eq!(
+            ayudante_para_pegar(true, Some(Ayudante::Ydotool)),
+            Some(Ayudante::Ydotool)
+        );
+    }
+
+    #[test]
+    fn el_pegado_viene_apagado_sin_la_seccion_launcher() {
+        assert!(!desde_vasak_conf(&json!({})));
+        assert!(!desde_vasak_conf(&json!({"otra": {"pasteOnFocus": true}})));
+    }
+
+    #[test]
+    fn el_pegado_viene_apagado_sin_la_clave() {
+        assert!(!desde_vasak_conf(&json!({"launcher": {}})));
+        assert!(!desde_vasak_conf(&json!({"launcher": {"otra": true}})));
+    }
+
+    #[test]
+    fn una_clave_que_no_es_booleana_no_prende_el_pegado() {
+        for malo in [
+            json!(1),
+            json!("true"),
+            json!(null),
+            json!([true]),
+            json!({}),
+        ] {
+            assert!(
+                !desde_vasak_conf(&json!({"launcher": {"pasteOnFocus": malo}})),
+                "{malo} no tenía que prender el pegado"
+            );
+        }
+    }
+
+    #[test]
+    fn el_pegado_apagado_a_mano_queda_apagado() {
+        assert!(!desde_vasak_conf(
+            &json!({"launcher": {"pasteOnFocus": false}})
+        ));
+    }
+
+    #[test]
+    fn el_pegado_se_prende_solo_con_true() {
+        assert!(desde_vasak_conf(
+            &json!({"launcher": {"pasteOnFocus": true}})
+        ));
+    }
+
+    #[test]
+    fn desde_ruta_con_archivo_inexistente_es_el_valor_de_fabrica() {
+        let dir = DirTemporal::nuevo("ruta-falta");
+        assert!(!desde_ruta(&dir.0.join("no-existe.conf")));
+    }
+
+    #[test]
+    fn desde_ruta_con_json_roto_es_el_valor_de_fabrica() {
+        let dir = DirTemporal::nuevo("ruta-roto");
+        let ruta = dir.0.join("vasak.conf");
+        std::fs::write(&ruta, "{ esto no es json").unwrap();
+        assert!(!desde_ruta(&ruta));
+    }
+
+    #[test]
+    fn desde_ruta_con_un_archivo_ilegible_es_el_valor_de_fabrica() {
+        // Un directorio donde se espera el archivo: existe pero no se puede leer
+        // como texto, que no es el «no existe» normal.
+        let dir = DirTemporal::nuevo("ruta-ilegible");
+        assert!(!desde_ruta(&dir.0));
+    }
+
+    #[test]
+    fn desde_ruta_lee_el_toggle_prendido_del_archivo() {
+        let dir = DirTemporal::nuevo("ruta-true");
+        let ruta = dir.0.join("vasak.conf");
+        std::fs::write(&ruta, r#"{"launcher":{"pasteOnFocus":true}}"#).unwrap();
+        assert!(desde_ruta(&ruta));
+    }
+
+    #[test]
+    fn desde_ruta_lee_el_toggle_apagado_del_archivo() {
+        let dir = DirTemporal::nuevo("ruta-false");
+        let ruta = dir.0.join("vasak.conf");
+        std::fs::write(&ruta, r#"{"launcher":{"pasteOnFocus":false}}"#).unwrap();
+        assert!(!desde_ruta(&ruta));
+    }
 }
