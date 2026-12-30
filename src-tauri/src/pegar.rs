@@ -141,15 +141,21 @@ impl Ayudante {
 
 /// Qué ayudante usar para pegar, o `None` si no hay que pegar.
 ///
-/// Reúne las dos condiciones del opt-in en un solo lugar testeable, la puerta de
+/// Reúne las condiciones del opt-in en un solo lugar testeable, la puerta de
 /// seguridad de la feature: con el toggle apagado no se pega aunque haya
-/// ayudante, y sin ayudante no se pega aunque esté prendido. En los dos casos el
-/// texto ya quedó copiado —el fallback de siempre—, así que no pegar nunca
-/// pierde el dato. Que el comando `pegar_en_foco` sea un cascarón sobre esto
-/// deja cubierto por pruebas el único punto que decide inyectar entrada
-/// sintética.
-pub fn ayudante_para_pegar(activado: bool, ayudante: Option<Ayudante>) -> Option<Ayudante> {
-    if activado {
+/// ayudante; sin ayudante no se pega aunque esté prendido; y si la barra se
+/// descartó —Escape o un clic en otra ventana— tampoco, porque el foco ya no es
+/// el de antes y el pegado caería en la ventana equivocada (#84, hallazgo de
+/// revisión). En todos los casos el texto ya quedó copiado —el fallback de
+/// siempre—, así que no pegar nunca pierde el dato. Que el comando
+/// `pegar_en_foco` sea un cascarón sobre esto deja cubierto por pruebas el único
+/// punto que decide inyectar entrada sintética.
+pub fn ayudante_para_pegar(
+    activado: bool,
+    descartado: bool,
+    ayudante: Option<Ayudante>,
+) -> Option<Ayudante> {
+    if activado && !descartado {
         ayudante
     } else {
         None
@@ -321,29 +327,52 @@ mod tests {
 
     #[test]
     fn la_puerta_no_pega_con_el_toggle_apagado_aunque_haya_ayudante() {
-        assert_eq!(ayudante_para_pegar(false, Some(Ayudante::Wtype)), None);
-        assert_eq!(ayudante_para_pegar(false, Some(Ayudante::Ydotool)), None);
+        assert_eq!(
+            ayudante_para_pegar(false, false, Some(Ayudante::Wtype)),
+            None
+        );
+        assert_eq!(
+            ayudante_para_pegar(false, false, Some(Ayudante::Ydotool)),
+            None
+        );
     }
 
     #[test]
     fn la_puerta_no_pega_sin_ayudante_aunque_el_toggle_este_prendido() {
-        assert_eq!(ayudante_para_pegar(true, None), None);
+        assert_eq!(ayudante_para_pegar(true, false, None), None);
     }
 
     #[test]
     fn la_puerta_no_pega_con_el_toggle_apagado_y_sin_ayudante() {
-        assert_eq!(ayudante_para_pegar(false, None), None);
+        assert_eq!(ayudante_para_pegar(false, false, None), None);
     }
 
     #[test]
     fn la_puerta_deja_pasar_al_ayudante_con_el_toggle_prendido() {
         assert_eq!(
-            ayudante_para_pegar(true, Some(Ayudante::Wtype)),
+            ayudante_para_pegar(true, false, Some(Ayudante::Wtype)),
             Some(Ayudante::Wtype)
         );
         assert_eq!(
-            ayudante_para_pegar(true, Some(Ayudante::Ydotool)),
+            ayudante_para_pegar(true, false, Some(Ayudante::Ydotool)),
             Some(Ayudante::Ydotool)
+        );
+    }
+
+    #[test]
+    fn la_puerta_no_pega_si_la_barra_se_descarto_aunque_haya_ayudante_y_toggle() {
+        assert_eq!(ayudante_para_pegar(true, true, Some(Ayudante::Wtype)), None);
+        assert_eq!(
+            ayudante_para_pegar(true, true, Some(Ayudante::Ydotool)),
+            None
+        );
+    }
+
+    #[test]
+    fn la_puerta_pega_si_la_barra_no_se_descarto() {
+        assert_eq!(
+            ayudante_para_pegar(true, false, Some(Ayudante::Wtype)),
+            Some(Ayudante::Wtype)
         );
     }
 

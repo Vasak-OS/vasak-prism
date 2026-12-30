@@ -33,6 +33,7 @@
 //! `run_on_main_thread`.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gtk::prelude::*;
 use gtk_layer_shell::{KeyboardMode, Layer, LayerShell};
@@ -50,6 +51,27 @@ const ALTO: f64 = 560.0;
 /// Se emite cuando la ventana aparece: la interfaz enfoca el campo y limpia lo
 /// que hubiera quedado de la vez anterior.
 pub const MOSTRADA: &str = "prism:mostrada";
+
+/// Si el usuario descartó la barra —Escape o un clic en otra ventana— desde que
+/// se abrió por última vez. Lo consulta `pegar_en_foco` antes de inyectar: tras
+/// un descarte el foco ya no es el de antes, y pegar caería en la ventana
+/// equivocada (#84, hallazgo de revisión). Se limpia en cada apertura.
+///
+/// Es un `static` y no un `thread_local` a propósito: los manejadores de GTK lo
+/// escriben en el hilo principal y `pegar_en_foco` lo lee desde el hilo del
+/// comando. El orden lo garantiza el flujo —el descarte corre en el hilo
+/// principal antes de que la interfaz, ya recuperada la copia, pida pegar—, no
+/// el tiempo.
+static HUBO_DESCARTE: AtomicBool = AtomicBool::new(false);
+
+/// Si la barra se está ocultando por decisión propia —eligió un resultado, o se
+/// alternó o se cerró con Escape— y no porque el usuario movió el foco a otra
+/// ventana. Esconder una superficie de capa dispara igual un `focus-out`; sin
+/// esta marca ese `focus-out` se confundiría con un descarte y cancelaría un
+/// pegado legítimo. Se pone antes de cada ocultamiento propio y se limpia en
+/// cada apertura; mientras está puesta la ventana está escondida, así que no
+/// puede tapar un descarte real.
+static OCULTANDO_LA_APP: AtomicBool = AtomicBool::new(false);
 
 /// La ventana que se muestra, sea cual sea la que se pudo armar.
 enum Superficie {
@@ -155,6 +177,12 @@ pub fn montar(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     // llega nunca al WebView.
     capa.connect_key_press_event(|ventana, evento| {
         if evento.keyval() == gdk::keys::constants::Escape {
+            // Escape es un descarte inequívoco: se anota para que un pegado en
+            // vuelo no caiga en la ventana que recupere el foco, y se marca el
+            // ocultamiento propio para que el focus-out que viene atrás no
+            // vuelva a contarlo.
+            HUBO_DESCARTE.store(true, Ordering::SeqCst);
+            OCULTANDO_LA_APP.store(true, Ordering::SeqCst);
             ventana.hide();
             return glib::Propagation::Stop;
         }
@@ -162,6 +190,13 @@ pub fn montar(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     });
 
     capa.connect_focus_out_event(|ventana, _| {
+        // Perder el foco sin que la app se esté ocultando a propósito es un
+        // descarte real: el usuario pasó a otra ventana. Si en cambio la app se
+        // está escondiendo —eligió, Escape o alternar— el focus-out es
+        // consecuencia de eso y no un descarte.
+        if !OCULTANDO_LA_APP.load(Ordering::SeqCst) {
+            HUBO_DESCARTE.store(true, Ordering::SeqCst);
+        }
         ventana.hide();
         glib::Propagation::Proceed
     });
@@ -197,6 +232,11 @@ fn montar_comun(armazon: &gtk::ApplicationWindow, webview: &tauri::WebviewWindow
     let suya = webview.clone();
     webview.on_window_event(move |evento| {
         if matches!(evento, tauri::WindowEvent::Focused(false)) {
+            // Igual que en la superficie de capa: perder el foco sin que la app
+            // se esté ocultando a propósito es un descarte real.
+            if !OCULTANDO_LA_APP.load(Ordering::SeqCst) {
+                HUBO_DESCARTE.store(true, Ordering::SeqCst);
+            }
             let _ = suya.hide();
         }
     });
@@ -204,6 +244,11 @@ fn montar_comun(armazon: &gtk::ApplicationWindow, webview: &tauri::WebviewWindow
 
 /// Muestra la ventana y le avisa a la interfaz. Va en el hilo principal.
 fn mostrar_aca(app: &AppHandle) {
+    // Cada apertura parte de cero: ni descarte pendiente ni ocultamiento en
+    // curso de la vez anterior.
+    HUBO_DESCARTE.store(false, Ordering::SeqCst);
+    OCULTANDO_LA_APP.store(false, Ordering::SeqCst);
+
     VENTANA.with(|guardada| {
         if let Some(ventana) = guardada.borrow().as_ref() {
             ventana.mostrar();
@@ -229,11 +274,21 @@ fn mostrar_aca(app: &AppHandle) {
 }
 
 fn esconder_aca() {
+    // Ocultamiento por decisión propia: el focus-out que dispare esconder() es
+    // consecuencia de esto, no un descarte. Se limpia en la próxima apertura.
+    OCULTANDO_LA_APP.store(true, Ordering::SeqCst);
     VENTANA.with(|guardada| {
         if let Some(ventana) = guardada.borrow().as_ref() {
             ventana.esconder();
         }
     });
+}
+
+/// Si el usuario descartó la barra desde la última apertura —Escape o un clic en
+/// otra ventana—. Lo consulta `pegar_en_foco` para no inyectar en la ventana
+/// equivocada tras un descarte.
+pub fn hubo_descarte() -> bool {
+    HUBO_DESCARTE.load(Ordering::SeqCst)
 }
 
 fn esta_visible() -> bool {

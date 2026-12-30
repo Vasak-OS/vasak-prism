@@ -977,4 +977,31 @@ describe('pegar el resultado en la ventana enfocada (#84)', () => {
 		expect(wasHidden()).toBe(true);
 		expect(comandos()).not.toContain('pegar_en_foco');
 	});
+
+	test('dos Enter seguidos sobre una fila que copia pegan una sola vez', async () => {
+		// El primer copiado queda abierto hasta que entre el segundo Enter: así las dos
+		// elecciones están en vuelo a la vez, como pasa con un doble Enter real.
+		let soltar: (copio: boolean) => void = () => {};
+		const primero = new Promise<boolean>((resolve) => {
+			soltar = resolve;
+		});
+		let llamadas = 0;
+		contestar('ejecutar_fila', async () => {
+			llamadas++;
+			return llamadas === 1 ? primero : true;
+		});
+		contestar('buscar', async () => [calculation('4')]);
+		view = mount(Launcher);
+		await type('2+2');
+		await sleep(AFTER_DELAY);
+		await settle();
+
+		await press('Enter');
+		await press('Enter');
+		soltar(true);
+		await settle();
+
+		expect(llamadas).toBe(2);
+		expect(comandos().filter((c) => c === 'pegar_en_foco')).toHaveLength(1);
+	});
 });

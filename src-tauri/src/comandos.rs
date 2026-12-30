@@ -396,11 +396,19 @@ pub async fn ejecutar_fila(
 /// por pruebas; si no, no hace nada —el texto ya quedó en el portapapeles, que
 /// es el comportamiento de siempre—. No devuelve error: un pegado que no se pudo
 /// hacer no es una falla que mostrar, es el fallback.
+///
+/// No pega si la barra se descartó —Escape o un clic en otra ventana— mientras
+/// la copia estaba en vuelo: tras un descarte el foco ya no es el de antes y
+/// pegar caería en la ventana equivocada. El descarte lo registra `ventana` en
+/// el hilo principal, antes de que la interfaz pida pegar, así que para cuando
+/// se consulta acá ya está asentado (#84, hallazgo de revisión).
 #[tauri::command]
 pub fn pegar_en_foco(estado: State<'_, Estado>) {
-    if let Some(ayudante) =
-        crate::pegar::ayudante_para_pegar(estado.pegar_en_foco, crate::pegar::Ayudante::detectar())
-    {
+    if let Some(ayudante) = crate::pegar::ayudante_para_pegar(
+        estado.pegar_en_foco,
+        crate::ventana::hubo_descarte(),
+        crate::pegar::Ayudante::detectar(),
+    ) {
         ayudante.inyectar();
     }
 }
