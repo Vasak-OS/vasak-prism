@@ -201,6 +201,18 @@ pub fn ejecutor_de(origen: Origen) -> Option<&'static dyn Proveedor> {
     Some(proveedor)
 }
 
+/// Si la fila de este `origen`, al ejecutarse, **copia** al portapapeles —un
+/// emoji, un cálculo, un fragmento—. Es lo único que se puede pegar en la
+/// ventana enfocada (#84).
+///
+/// Vive acá, al lado de `ejecutor_de`, porque es la contraparte del despacho:
+/// son exactamente los tres `origen` cuyo `ejecutar` llama a
+/// `comandos::copiar_texto`. Cambiar cuál copia obliga a tocar las dos cosas, y
+/// una prueba fija que sea este conjunto y no otro.
+pub fn copia(origen: Origen) -> bool {
+    matches!(origen, Origen::Emoji | Origen::Calculo | Origen::Snippet)
+}
+
 /// La cuenta —calculo o moneda—, sólo para ejecutarla. No busca ni reclama: su
 /// búsqueda es la excepción que `comandos::buscar` arma a mano y pone primera.
 /// Al elegirla se copia el resultado, como un emoji o un fragmento.
@@ -497,6 +509,72 @@ mod tests {
     use super::*;
     use crate::catalogo::aplicacion::Aplicacion;
     use serde_json::json;
+
+    /// Todas las variantes de `Origen`. El `match` sin comodín obliga a tocar
+    /// esta lista al agregar un origen: si no, no compila, y la prueba de `copia`
+    /// no se queda sin mirarlo.
+    fn todos_los_origenes() -> Vec<Origen> {
+        let todos = vec![
+            Origen::Aplicacion,
+            Origen::Calculo,
+            Origen::Comando,
+            Origen::Web,
+            Origen::Emoji,
+            Origen::Reciente,
+            Origen::Configuracion,
+            Origen::Sistema,
+            Origen::Ventana,
+            Origen::Archivo,
+            Origen::Proceso,
+            Origen::Snippet,
+            Origen::Completar,
+        ];
+        for origen in &todos {
+            match origen {
+                Origen::Aplicacion
+                | Origen::Calculo
+                | Origen::Comando
+                | Origen::Web
+                | Origen::Emoji
+                | Origen::Reciente
+                | Origen::Configuracion
+                | Origen::Sistema
+                | Origen::Ventana
+                | Origen::Archivo
+                | Origen::Proceso
+                | Origen::Snippet
+                | Origen::Completar => {}
+            }
+        }
+        todos
+    }
+
+    #[test]
+    fn copia_es_exactamente_emoji_calculo_y_snippet() {
+        let copian: Vec<Origen> = todos_los_origenes()
+            .into_iter()
+            .filter(|o| copia(*o))
+            .collect();
+        assert_eq!(copian, [Origen::Calculo, Origen::Emoji, Origen::Snippet]);
+    }
+
+    #[test]
+    fn las_filas_que_abren_lanzan_o_cierran_no_se_pegan() {
+        for origen in [
+            Origen::Aplicacion,
+            Origen::Comando,
+            Origen::Web,
+            Origen::Reciente,
+            Origen::Configuracion,
+            Origen::Sistema,
+            Origen::Ventana,
+            Origen::Archivo,
+            Origen::Proceso,
+            Origen::Completar,
+        ] {
+            assert!(!copia(origen), "{origen:?} no copia, no se pega");
+        }
+    }
 
     /// Un portapapeles de mentira, que siempre tiene lo mismo.
     fn portapapeles_falso() -> String {

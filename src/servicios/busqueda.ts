@@ -142,9 +142,14 @@ export function puedeFijarse(origen: Origen): boolean {
  * repartía por forma, y eso vive ahora en Rust —el único lugar que sabe de la
  * forma de un resultado—. `completar` no llega hasta acá: no hace nada en el
  * backend, lo resuelve la vista escribiendo en el campo.
+ *
+ * Devuelve si la fila **copió** al portapapeles (un emoji, un cálculo, un
+ * fragmento): es lo único que se puede pegar en la ventana enfocada, y la decide
+ * el backend —el único que sabe la forma de cada fila—, no la ventana. Con eso
+ * la vista sabe si, tras esconder la barra, pedir el pegado (#84).
  */
-export function elegir(resultado: Resultado): Promise<void> {
-	return invoke<void>('ejecutar_fila', { resultado });
+export function elegir(resultado: Resultado): Promise<boolean> {
+	return invoke<boolean>('ejecutar_fila', { resultado });
 }
 
 /**
@@ -157,4 +162,19 @@ export function elegir(resultado: Resultado): Promise<void> {
  */
 export function esconder(): Promise<void> {
 	return invoke<void>('esconder');
+}
+
+/**
+ * Pega el último resultado copiado en la ventana que tenía el foco (#84).
+ *
+ * Se pide **después** de esconder la barra: recién ahí el compositor le devolvió
+ * el foco a la ventana de antes, y el pegado —un Ctrl+V sintético sobre el texto
+ * que `ejecutar_fila` ya dejó en el portapapeles— cae donde tiene que caer. El
+ * backend decide si hay con qué: si el pegado está apagado o no hay un ayudante
+ * (`wtype`/`ydotool`) instalado, no hace nada y el texto queda igual copiado,
+ * que es el comportamiento de siempre. Por eso no devuelve nada ni se espera un
+ * resultado: es un extra sobre el copiar, nunca lo reemplaza.
+ */
+export function pegarEnFoco(): Promise<void> {
+	return invoke<void>('pegar_en_foco');
 }

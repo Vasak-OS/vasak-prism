@@ -9,6 +9,7 @@ pub mod comandos;
 pub mod commands;
 pub mod lanzador;
 mod locales;
+pub mod pegar;
 pub mod proveedores;
 mod rutas;
 pub mod servicio;
@@ -112,6 +113,7 @@ pub fn run(mostrar_al_arrancar: bool) {
                 prefijos: proveedores::prefijos::leer(&manejador),
                 buscadores: proveedores::web::leer(&manejador),
                 snippets: proveedores::snippets::leer(&manejador),
+                pegar_en_foco: pegar::leer(&manejador),
                 // Lee lo que haya en disco y nada más: acá no se toca la red.
                 // El primer pedido lo dispara la primera consulta de moneda.
                 monedas: Arc::new(Mutex::new(proveedores::moneda::Monedas::nuevas(
@@ -156,6 +158,7 @@ pub fn run(mostrar_al_arrancar: bool) {
             comandos::fijar,
             comandos::soltar,
             comandos::copiar,
+            comandos::pegar_en_foco,
             comandos::abrir,
             comandos::esconder,
             commands::webkit::tune_webview

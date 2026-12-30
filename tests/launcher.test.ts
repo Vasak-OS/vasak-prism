@@ -931,3 +931,77 @@ describe('cuando falla elegir algo que se copia', () => {
 		}
 	});
 });
+
+describe('pegar el resultado en la ventana enfocada (#84)', () => {
+	async function elegirLaFila(fila: ReturnType<typeof calculation>) {
+		contestar('buscar', async () => [fila]);
+		view = mount(Launcher);
+		await type('2+2');
+		await sleep(AFTER_DELAY);
+		await settle();
+		await press('Enter');
+		await settle();
+	}
+
+	const comandos = () => loQueSePidio.map((call) => call.comando);
+
+	test('una fila que copió se pega, y recién después de esconder la barra', async () => {
+		contestar('ejecutar_fila', async () => true);
+
+		await elegirLaFila(calculation('4'));
+
+		const orden = comandos();
+		expect(orden).toContain('pegar_en_foco');
+		expect(orden.indexOf('esconder')).toBeGreaterThanOrEqual(0);
+		expect(orden.indexOf('pegar_en_foco')).toBeGreaterThan(orden.indexOf('esconder'));
+		expect(orden.filter((c) => c === 'pegar_en_foco')).toHaveLength(1);
+	});
+
+	test('una fila que no copió no se pega', async () => {
+		contestar('ejecutar_fila', async () => false);
+
+		await elegirLaFila(calculation('4'));
+
+		expect(wasHidden()).toBe(true);
+		expect(comandos()).not.toContain('pegar_en_foco');
+	});
+
+	test('si copiar falla no se pega nada', async () => {
+		// Pegar sin haber copiado pegaría lo que hubiera antes en el portapapeles.
+		contestar('ejecutar_fila', async () => {
+			throw new Error('no se pudo copiar');
+		});
+
+		await elegirLaFila(calculation('4'));
+
+		expect(wasHidden()).toBe(true);
+		expect(comandos()).not.toContain('pegar_en_foco');
+	});
+
+	test('dos Enter seguidos sobre una fila que copia pegan una sola vez', async () => {
+		// El primer copiado queda abierto hasta que entre el segundo Enter: así las dos
+		// elecciones están en vuelo a la vez, como pasa con un doble Enter real.
+		let soltar: (copio: boolean) => void = () => {};
+		const primero = new Promise<boolean>((resolve) => {
+			soltar = resolve;
+		});
+		let llamadas = 0;
+		contestar('ejecutar_fila', async () => {
+			llamadas++;
+			return llamadas === 1 ? primero : true;
+		});
+		contestar('buscar', async () => [calculation('4')]);
+		view = mount(Launcher);
+		await type('2+2');
+		await sleep(AFTER_DELAY);
+		await settle();
+
+		await press('Enter');
+		await press('Enter');
+		soltar(true);
+		await settle();
+
+		expect(llamadas).toBe(2);
+		expect(comandos().filter((c) => c === 'pegar_en_foco')).toHaveLength(1);
+	});
+});

@@ -31,6 +31,7 @@ import {
 	elegir as chooseInBackend,
 	ejecutarSecundaria,
 	esconder,
+	pegarEnFoco,
 	fijar as pinInBackend,
 	puedeFijarse,
 	type Resultado,
@@ -132,6 +133,11 @@ let actionGen = 0;
  *  cerrar el panel o al pedir otras, para descartar una respuesta que llega tarde
  *  y no reabrir el panel con las acciones de una fila que ya no está marcada. */
 let accionesGen = 0;
+/** La «generación» del pegado (#84): sube en cada elección que se ejecuta. Un
+ *  segundo Enter entra antes de que el primero resuelva —`choose` no se espera—,
+ *  así que cada elección recuerda su número y sólo pega si sigue siendo la
+ *  última; sin esto dos Enter sobre una fila que copia pegarían dos veces. */
+let pasteGen = 0;
 
 async function runQuery(text: string) {
 	const mine = ++queryNumber;
@@ -264,9 +270,13 @@ async function choose(index: number) {
 	// confirmación; las demás acciones no la necesitan porque no muestran error.
 	if (result.origen === 'sistema') actionGen++;
 	const gen = actionGen;
+	// Esta elección reclama el pegado: si entra otra antes de que ésta resuelva,
+	// aquélla se queda con la última generación y el pegado de ésta se descarta.
+	const miPaste = ++pasteGen;
 
+	let copio = false;
 	try {
-		await chooseInBackend(result);
+		copio = await chooseInBackend(result);
 	} catch (error) {
 		if (manejarFallo(result, gen, error)) return;
 	} finally {
@@ -274,6 +284,17 @@ async function choose(index: number) {
 	}
 
 	await close();
+
+	// Una fila que copió —un emoji, un cálculo, un fragmento— se pega en la
+	// ventana que tenía el foco, recién ahora que la barra ya se escondió y el
+	// compositor le devolvió el foco (#84). Va después de `close` a propósito: con
+	// la barra visible el pegado caería en el lanzador. Se pide sólo cuando de
+	// verdad hubo algo que copiar; si el copiado falló, `copio` quedó en `false` y
+	// no se pega nada (no hay qué). Y sólo si esta elección sigue siendo la última:
+	// un segundo Enter abrió otra, que se queda con el pegado. El backend decide si
+	// hay con qué pegar —el toggle y el ayudante— y si la barra no se descartó en
+	// el medio; si no, el texto ya quedó copiado, como siempre.
+	if (copio && miPaste === pasteGen) await pegarEnFoco();
 }
 
 /**
