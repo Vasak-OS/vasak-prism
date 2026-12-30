@@ -1,7 +1,7 @@
 {
   "name": "vasak-prism",
   "private": true,
-  "version": "0.29.0",
+  "version": "0.30.0",
   "type": "module",
   "scripts": {
     "dev": "bunx --bun vite",
@@ -50,7 +50,8 @@
       "tantivy (crate de Rust)": "El formato del índice en disco cambia entre versiones y vasak-file-manager lee el mismo índice (ver el comentario en Cargo.toml): subir de un lado solo deja al otro sin poder abrirlo. Se saca con una tanda coordinada con vasak-file-manager. Mientras tanto trae lru 0.12, con el aviso de Dependabot por `IterMut` (arreglado en la 0.16.3): se va con la misma tanda.",
       "gtk / gdk / glib (crates de Rust)": "Van atados a la 0.18 que usan tauri y webkit2gtk: una versión distinta metería una segunda copia de los enlaces a GTK. Se sacan cuando tauri suba de gtk-rs.",
       "@tauri-apps/api": "La 2.13 va con el crate tauri 2.13, que todavía no resuelve: tauri-plugin y tauri-build fijan tauri-utils ~2.10, y el CLI de Tauri corta la compilación si el paquete de npm y el crate no coinciden en major.minor. Se saca cuando salgan los plugins y tauri-build compatibles con tauri 2.13 (cargo update -p tauri --precise 2.13.0 resuelve sin conflicto).",
-      "@tauri-apps/cli": "Va junto con @tauri-apps/api y el crate tauri: la 2.13 espera tauri 2.13. Misma condición de salida."
+      "@tauri-apps/cli": "Va junto con @tauri-apps/api y el crate tauri: la 2.13 espera tauri 2.13. Misma condición de salida.",
+      "flate2 (crate de Rust)": "Se queda en 1.1.11 y no sube a 1.2.0: la 1.2.0 cambia el backend y arrastra dos crates nuevos de ~3 días —sirocco y adler32furious— que no se pudieron auditar localmente (sin osv-scanner en el entorno). Es transitiva, la trae png vía tauri-codegen y sólo en la compilación. Se sube cuando esos crates maduren y se puedan escanear limpios."
     }
   },
   "overrides": {
