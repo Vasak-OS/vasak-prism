@@ -46,6 +46,14 @@ export function useConfigStore() {
  */
 const respuestas = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
 
+/**
+ * Lo que contesta un comando cuando la prueba no dijo nada.
+ *
+ * `generacion_apertura` se pide en cada montaje: sin un número, el lanzador
+ * mezclaría `undefined` con la generación y la dejaría en NaN.
+ */
+const porOmision: Record<string, unknown> = { generacion_apertura: 0 };
+
 /** Lo que se le pidió al backend, en orden. */
 export const loQueSePidio: { comando: string; args: Record<string, unknown> }[] = [];
 
@@ -59,7 +67,8 @@ export function contestar(
 export async function invoke(comando: string, args: Record<string, unknown> = {}) {
 	loQueSePidio.push({ comando, args });
 	const como = respuestas.get(comando);
-	return como ? await como(args) : undefined;
+	if (como) return await como(args);
+	return porOmision[comando];
 }
 
 const oyentes = new Map<string, Set<(evento: { payload: any }) => unknown>>();

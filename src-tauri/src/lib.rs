@@ -159,6 +159,7 @@ pub fn run(mostrar_al_arrancar: bool) {
             comandos::soltar,
             comandos::copiar,
             comandos::pegar_en_foco,
+            comandos::generacion_apertura,
             comandos::abrir,
             comandos::esconder,
             commands::webkit::tune_webview

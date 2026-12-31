@@ -128,10 +128,20 @@ impl Ayudante {
     /// traba. Si el ayudante falla —no está su demonio, no hay foco— el texto ya
     /// quedó en el portapapeles, así que el error no se reporta ni se loggea (y
     /// menos el contenido).
-    pub fn inyectar(self) {
+    ///
+    /// Vuelve a mirar la generación recién después del asentamiento, justo antes
+    /// de spawnear: una reapertura durante esos milisegundos sube la vigente y el
+    /// foco ya no es el de antes, así que el pegado no cae en la ventana reabierta
+    /// (#108). Angosta la carrera entre comprobar y spawnear al propio spawn, no
+    /// la cierra; el peor caso que queda es el de siempre —no se pega, el texto ya
+    /// está copiado—. `generacion` es la de la apertura en que se eligió la fila.
+    pub fn inyectar(self, generacion: u64) {
         let mut comando = self.comando_pegar();
         std::thread::spawn(move || {
             std::thread::sleep(ASENTAMIENTO);
+            if crate::ventana::generacion() != generacion {
+                return;
+            }
             if let Ok(mut hijo) = comando.spawn() {
                 let _ = hijo.wait();
             }

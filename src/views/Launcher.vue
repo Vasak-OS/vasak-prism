@@ -31,6 +31,7 @@ import {
 	elegir as chooseInBackend,
 	ejecutarSecundaria,
 	esconder,
+	generacionApertura,
 	pegarEnFoco,
 	fijar as pinInBackend,
 	puedeFijarse,
@@ -561,6 +562,35 @@ onMounted(async () => {
 	await nextTick();
 	field.value?.focus();
 
+	// El manejador de las apariciones va primero, antes de cualquier otro await: si
+	// la ventana se mostró al arrancar —el atajo levantó el proceso—, el evento de
+	// esa apertura pudo salir ya, y cuanto antes esté el oyente menos se pierde. El
+	// foco hay que ponerlo de nuevo en cada aparición: la superficie estuvo
+	// escondida y el campo lo perdió. El dato del evento es la generación de esta
+	// apertura (#108): se recuerda para atar a ella el pegado que se pida, de modo
+	// que un pegado de una apertura anterior no caiga tras reabrir.
+	stopShownListener = await listen<number>('prism:mostrada', async (evento) => {
+		openGen = evento.payload;
+		reset();
+		await nextTick();
+		field.value?.focus();
+	});
+
+	// Y se sincroniza la generación con el backend: si la ventana se mostró al
+	// arrancar, el evento de esa primera apertura salió antes de que este oyente
+	// existiera, y sin esto la interfaz se quedaría en 0 y el primer pegado no
+	// caería (#108). `max` no pisa una generación más nueva que un evento haya
+	// traído mientras este pedido estaba en vuelo.
+	try {
+		// El valor del backend va a una constante antes del `max`: si se leyera
+		// `openGen` como operando de `max` se evaluaría ANTES de resolver el await,
+		// y un `prism:mostrada` llegado mientras tanto quedaría pisado.
+		const delBackend = await generacionApertura();
+		openGen = Math.max(openGen, delBackend);
+	} catch (error) {
+		console.error('No se pudo sincronizar la generación de apertura', error);
+	}
+
 	// Una vez: los prefijos no cambian mientras la sesión vive (un cambio desde
 	// Ajustes vale en la siguiente, como las secciones). Si el pedido falla, la
 	// ayuda queda con la plantilla cruda y el reemplazo web sin prefijo —peor que
@@ -572,18 +602,6 @@ onMounted(async () => {
 	}
 
 	stopCatalogListener = await listen('catalogo-cambiado', () => runQuery(query.value));
-
-	// Cada vez que la ventana aparece. El foco hay que ponerlo de nuevo: la
-	// superficie estuvo escondida y el campo lo perdió. El dato del evento es la
-	// generación de esta apertura (#108): se recuerda para atar a ella el pegado
-	// que se pida, de modo que un pegado de una apertura anterior no caiga tras
-	// reabrir.
-	stopShownListener = await listen<number>('prism:mostrada', async (evento) => {
-		openGen = evento.payload;
-		reset();
-		await nextTick();
-		field.value?.focus();
-	});
 });
 
 onBeforeUnmount(() => {

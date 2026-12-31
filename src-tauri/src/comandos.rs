@@ -417,8 +417,21 @@ pub fn pegar_en_foco(estado: State<'_, Estado>, generacion: u64) {
         crate::ventana::generacion(),
         crate::pegar::Ayudante::detectar(),
     ) {
-        ayudante.inyectar();
+        ayudante.inyectar(generacion);
     }
+}
+
+/// La generación de la apertura vigente (ver `ventana::GENERACION`).
+///
+/// La interfaz la consulta una vez al montar, justo después de registrar el
+/// manejador de `prism:mostrada`: si la ventana se mostró al arrancar —el atajo
+/// levantó el proceso— el evento de esa primera apertura salió antes de que
+/// hubiera quién lo escuchara, y sin esto la interfaz se quedaría con la
+/// generación 0 y el primer pegado no caería nunca. Con esto arranca sincronizada
+/// (#108).
+#[tauri::command]
+pub fn generacion_apertura() -> u64 {
+    crate::ventana::generacion()
 }
 
 /// Le manda `SIGTERM` al proceso cuyo PID llega como texto —es el `id` de la

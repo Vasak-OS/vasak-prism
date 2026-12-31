@@ -183,3 +183,16 @@ export function esconder(): Promise<void> {
 export function pegarEnFoco(generacion: number): Promise<void> {
 	return invoke<void>('pegar_en_foco', { generacion });
 }
+
+/**
+ * La generación de la apertura vigente (#108).
+ *
+ * Se consulta una vez al montar, después de registrar el manejador de
+ * `prism:mostrada`: si la ventana se mostró al arrancar, el evento de esa primera
+ * apertura salió antes de que hubiera quién lo escuchara, y sin esto la interfaz
+ * se quedaría en la generación 0 y el primer pegado no caería. Con esto arranca
+ * sincronizada con el backend.
+ */
+export function generacionApertura(): Promise<number> {
+	return invoke<number>('generacion_apertura');
+}

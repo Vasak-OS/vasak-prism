@@ -1022,6 +1022,51 @@ describe('pegar el resultado en la ventana enfocada (#84)', () => {
 		expect(pedidosDePegado()).toEqual([{ generacion: 1 }]);
 	});
 
+	test('si la primera apertura salió antes de montar, el pegado lleva la generación del backend', async () => {
+		// Arranque por atajo: la ventana se mostró (generación 5) antes de que la
+		// interfaz registrara el oyente, así que `prism:mostrada` nunca llega. Sin
+		// sincronizar al montar, el pegado se pediría con 0 y el backend lo rechazaría.
+		contestar('generacion_apertura', async () => 5);
+		contestar('ejecutar_fila', async () => true);
+		contestar('buscar', async () => [calculation('4')]);
+		view = mount(Launcher);
+		await settle();
+		await type('2+2');
+		await sleep(AFTER_DELAY);
+		await settle();
+		await press('Enter');
+		await settle();
+
+		expect(pedidosDePegado()).toEqual([{ generacion: 5 }]);
+	});
+
+	test('la sincronización al montar no pisa una generación más nueva que trajo un evento', async () => {
+		// El pedido de la generación sigue en vuelo cuando llega la apertura 9; al
+		// resolver con 4 (más vieja) la generación vigente tiene que seguir en 9.
+		let resolverGeneracion: (g: number) => void = () => {};
+		contestar(
+			'generacion_apertura',
+			() =>
+				new Promise<number>((resolve) => {
+					resolverGeneracion = resolve;
+				})
+		);
+		contestar('ejecutar_fila', async () => true);
+		contestar('buscar', async () => [calculation('4')]);
+		view = mount(Launcher);
+		await settle();
+		await emitir('prism:mostrada', 9);
+		resolverGeneracion(4);
+		await settle();
+		await type('2+2');
+		await sleep(AFTER_DELAY);
+		await settle();
+		await press('Enter');
+		await settle();
+
+		expect(pedidosDePegado()).toEqual([{ generacion: 9 }]);
+	});
+
 	test('dos Enter seguidos sobre una fila que copia pegan una sola vez', async () => {
 		// El primer copiado queda abierto hasta que entre el segundo Enter: así las dos
 		// elecciones están en vuelo a la vez, como pasa con un doble Enter real.
