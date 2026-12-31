@@ -138,6 +138,13 @@ let accionesGen = 0;
  *  así que cada elección recuerda su número y sólo pega si sigue siendo la
  *  última; sin esto dos Enter sobre una fila que copia pegarían dos veces. */
 let pasteGen = 0;
+/** La generación de la apertura vigente, tal como la manda `prism:mostrada`
+ *  (#108). Cada elección recuerda la suya y se la pasa al pegado; el backend sube
+ *  esta generación en cada reapertura, así que descartar y reabrir con la copia
+ *  en vuelo invalida el pegado de la interacción previa aunque la marca de
+ *  descarte se haya limpiado. Es el par del `pasteGen`, pero contra el ciclo de
+ *  vida de la ventana y no contra un segundo Enter. */
+let openGen = 0;
 
 async function runQuery(text: string) {
 	const mine = ++queryNumber;
@@ -273,6 +280,10 @@ async function choose(index: number) {
 	// Esta elección reclama el pegado: si entra otra antes de que ésta resuelva,
 	// aquélla se queda con la última generación y el pegado de ésta se descarta.
 	const miPaste = ++pasteGen;
+	// Y recuerda la apertura en que ocurre: si la barra se descarta y reabre con
+	// la copia en vuelo, la generación vigente sube y el backend no inyecta este
+	// pegado en la ventana que quede enfocada tras reabrir (#108).
+	const miApertura = openGen;
 
 	let copio = false;
 	try {
@@ -294,7 +305,7 @@ async function choose(index: number) {
 	// un segundo Enter abrió otra, que se queda con el pegado. El backend decide si
 	// hay con qué pegar —el toggle y el ayudante— y si la barra no se descartó en
 	// el medio; si no, el texto ya quedó copiado, como siempre.
-	if (copio && miPaste === pasteGen) await pegarEnFoco();
+	if (copio && miPaste === pasteGen) await pegarEnFoco(miApertura);
 }
 
 /**
@@ -563,8 +574,12 @@ onMounted(async () => {
 	stopCatalogListener = await listen('catalogo-cambiado', () => runQuery(query.value));
 
 	// Cada vez que la ventana aparece. El foco hay que ponerlo de nuevo: la
-	// superficie estuvo escondida y el campo lo perdió.
-	stopShownListener = await listen('prism:mostrada', async () => {
+	// superficie estuvo escondida y el campo lo perdió. El dato del evento es la
+	// generación de esta apertura (#108): se recuerda para atar a ella el pegado
+	// que se pida, de modo que un pegado de una apertura anterior no caiga tras
+	// reabrir.
+	stopShownListener = await listen<number>('prism:mostrada', async (evento) => {
+		openGen = evento.payload;
 		reset();
 		await nextTick();
 		field.value?.focus();

@@ -62,11 +62,14 @@ export async function invoke(comando: string, args: Record<string, unknown> = {}
 	return como ? await como(args) : undefined;
 }
 
-const oyentes = new Map<string, Set<() => unknown>>();
+const oyentes = new Map<string, Set<(evento: { payload: any }) => unknown>>();
 
-export async function listen(nombre: string, manejador: () => unknown) {
-	const suyos = oyentes.get(nombre) ?? new Set<() => unknown>();
-	suyos.add(manejador);
+export async function listen<T = unknown>(
+	nombre: string,
+	manejador: (evento: { payload: T }) => unknown
+) {
+	const suyos = oyentes.get(nombre) ?? new Set<(evento: { payload: any }) => unknown>();
+	suyos.add(manejador as (evento: { payload: any }) => unknown);
 	oyentes.set(nombre, suyos);
 	return () => {
 		suyos.delete(manejador);
@@ -74,9 +77,9 @@ export async function listen(nombre: string, manejador: () => unknown) {
 }
 
 /** Emite un evento del escritorio y espera a que lo atiendan. */
-export async function emitir(nombre: string) {
+export async function emitir(nombre: string, payload?: unknown) {
 	for (const manejador of [...(oyentes.get(nombre) ?? [])]) {
-		await manejador();
+		await manejador({ payload });
 	}
 }
 

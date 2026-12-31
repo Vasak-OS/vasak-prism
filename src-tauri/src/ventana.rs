@@ -33,7 +33,7 @@
 //! `run_on_main_thread`.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gtk::prelude::*;
 use gtk_layer_shell::{KeyboardMode, Layer, LayerShell};
@@ -49,8 +49,27 @@ const ANCHO: f64 = 720.0;
 const ALTO: f64 = 560.0;
 
 /// Se emite cuando la ventana aparece: la interfaz enfoca el campo y limpia lo
-/// que hubiera quedado de la vez anterior.
+/// que hubiera quedado de la vez anterior. Lleva de dato la generación de la
+/// apertura (ver `GENERACION`), que la interfaz recuerda para atar a ella el
+/// pegado que pida.
 pub const MOSTRADA: &str = "prism:mostrada";
+
+/// La «generación» de la apertura: sube una por cada vez que la ventana aparece.
+///
+/// Es el eslabón que le falta a `HUBO_DESCARTE` para cerrar un hueco del
+/// type-to-paste (#108): descartar y **reabrir** con una copia en vuelo limpia
+/// `HUBO_DESCARTE` en la reapertura, y el pegado pendiente de la interacción
+/// previa ya no vería el descarte. La reapertura, en cambio, sube esta
+/// generación, así que el pegado que la interfaz pide atado a la generación
+/// vieja deja de ser el vigente y no se inyecta —el texto, como siempre, ya
+/// quedó copiado—. Es el análogo en Rust del `pasteGen` de la interfaz: ésta
+/// captura la generación al elegir la fila y sólo pega si sigue siendo la
+/// corriente cuando la copia resuelve.
+///
+/// `AtomicU64` y no `thread_local` por lo mismo que `HUBO_DESCARTE`: la escribe
+/// el hilo principal al mostrar y la lee `pegar_en_foco` desde el hilo del
+/// comando.
+static GENERACION: AtomicU64 = AtomicU64::new(0);
 
 /// Si el usuario descartó la barra —Escape o un clic en otra ventana— desde que
 /// se abrió por última vez. Lo consulta `pegar_en_foco` antes de inyectar: tras
@@ -249,6 +268,11 @@ fn mostrar_aca(app: &AppHandle) {
     HUBO_DESCARTE.store(false, Ordering::SeqCst);
     OCULTANDO_LA_APP.store(false, Ordering::SeqCst);
 
+    // Una apertura nueva es una interacción nueva: sube la generación. Un pegado
+    // que haya quedado pendiente de la interacción anterior deja así de ser el
+    // vigente, aunque la reapertura haya limpiado la marca de descarte (#108).
+    let generacion = GENERACION.fetch_add(1, Ordering::SeqCst) + 1;
+
     VENTANA.with(|guardada| {
         if let Some(ventana) = guardada.borrow().as_ref() {
             ventana.mostrar();
@@ -257,8 +281,9 @@ fn mostrar_aca(app: &AppHandle) {
 
     // La interfaz limpia la consulta anterior y enfoca el campo. Se avisa
     // siempre que se muestra y no al construir: la ventana se construye una vez
-    // y se abre cientos.
-    let _ = app.emit(MOSTRADA, ());
+    // y se abre cientos. Va la generación de esta apertura: la interfaz la
+    // recuerda para pedir el pegado atado a ella.
+    let _ = app.emit(MOSTRADA, generacion);
 
     // Y se mira si el índice de archivos quedó viejo. Acá y no al arrancar la
     // sesión: al arrancar nadie pidió nada todavía y compite con el escritorio
@@ -289,6 +314,13 @@ fn esconder_aca() {
 /// equivocada tras un descarte.
 pub fn hubo_descarte() -> bool {
     HUBO_DESCARTE.load(Ordering::SeqCst)
+}
+
+/// La generación de la apertura vigente (ver `GENERACION`). La consulta
+/// `pegar_en_foco` para no inyectar un pegado atado a una apertura anterior tras
+/// una reapertura (#108).
+pub fn generacion() -> u64 {
+    GENERACION.load(Ordering::SeqCst)
 }
 
 fn esta_visible() -> bool {

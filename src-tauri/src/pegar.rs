@@ -150,12 +150,21 @@ impl Ayudante {
 /// siempre—, así que no pegar nunca pierde el dato. Que el comando
 /// `pegar_en_foco` sea un cascarón sobre esto deja cubierto por pruebas el único
 /// punto que decide inyectar entrada sintética.
+///
+/// La última condición cierra el hueco de #108: el pegado va atado a la
+/// generación de la apertura en que se eligió la fila (`generacion_del_pegado`),
+/// y sólo cae si esa generación sigue siendo la vigente (`generacion_vigente`).
+/// Una reapertura con la copia en vuelo sube la vigente, así que el pegado de la
+/// interacción anterior deja de serlo —aunque esa reapertura haya limpiado la
+/// marca de descarte—. Es el par en Rust del `pasteGen` de la interfaz.
 pub fn ayudante_para_pegar(
     activado: bool,
     descartado: bool,
+    generacion_del_pegado: u64,
+    generacion_vigente: u64,
     ayudante: Option<Ayudante>,
 ) -> Option<Ayudante> {
-    if activado && !descartado {
+    if activado && !descartado && generacion_del_pegado == generacion_vigente {
         ayudante
     } else {
         None
@@ -328,42 +337,45 @@ mod tests {
     #[test]
     fn la_puerta_no_pega_con_el_toggle_apagado_aunque_haya_ayudante() {
         assert_eq!(
-            ayudante_para_pegar(false, false, Some(Ayudante::Wtype)),
+            ayudante_para_pegar(false, false, 1, 1, Some(Ayudante::Wtype)),
             None
         );
         assert_eq!(
-            ayudante_para_pegar(false, false, Some(Ayudante::Ydotool)),
+            ayudante_para_pegar(false, false, 1, 1, Some(Ayudante::Ydotool)),
             None
         );
     }
 
     #[test]
     fn la_puerta_no_pega_sin_ayudante_aunque_el_toggle_este_prendido() {
-        assert_eq!(ayudante_para_pegar(true, false, None), None);
+        assert_eq!(ayudante_para_pegar(true, false, 1, 1, None), None);
     }
 
     #[test]
     fn la_puerta_no_pega_con_el_toggle_apagado_y_sin_ayudante() {
-        assert_eq!(ayudante_para_pegar(false, false, None), None);
+        assert_eq!(ayudante_para_pegar(false, false, 1, 1, None), None);
     }
 
     #[test]
     fn la_puerta_deja_pasar_al_ayudante_con_el_toggle_prendido() {
         assert_eq!(
-            ayudante_para_pegar(true, false, Some(Ayudante::Wtype)),
+            ayudante_para_pegar(true, false, 1, 1, Some(Ayudante::Wtype)),
             Some(Ayudante::Wtype)
         );
         assert_eq!(
-            ayudante_para_pegar(true, false, Some(Ayudante::Ydotool)),
+            ayudante_para_pegar(true, false, 1, 1, Some(Ayudante::Ydotool)),
             Some(Ayudante::Ydotool)
         );
     }
 
     #[test]
     fn la_puerta_no_pega_si_la_barra_se_descarto_aunque_haya_ayudante_y_toggle() {
-        assert_eq!(ayudante_para_pegar(true, true, Some(Ayudante::Wtype)), None);
         assert_eq!(
-            ayudante_para_pegar(true, true, Some(Ayudante::Ydotool)),
+            ayudante_para_pegar(true, true, 1, 1, Some(Ayudante::Wtype)),
+            None
+        );
+        assert_eq!(
+            ayudante_para_pegar(true, true, 1, 1, Some(Ayudante::Ydotool)),
             None
         );
     }
@@ -371,8 +383,55 @@ mod tests {
     #[test]
     fn la_puerta_pega_si_la_barra_no_se_descarto() {
         assert_eq!(
-            ayudante_para_pegar(true, false, Some(Ayudante::Wtype)),
+            ayudante_para_pegar(true, false, 1, 1, Some(Ayudante::Wtype)),
             Some(Ayudante::Wtype)
+        );
+    }
+
+    #[test]
+    fn la_puerta_no_pega_un_pegado_de_una_apertura_anterior_tras_reabrir() {
+        // #108: descartar y reabrir con la copia en vuelo sube la generación
+        // vigente (1 -> 2) y limpia la marca de descarte; el pegado encolado en la
+        // interacción previa no debe caer en la ventana que quede enfocada.
+        assert_eq!(
+            ayudante_para_pegar(true, false, 1, 2, Some(Ayudante::Wtype)),
+            None
+        );
+        assert_eq!(
+            ayudante_para_pegar(true, false, 1, 2, Some(Ayudante::Ydotool)),
+            None
+        );
+    }
+
+    #[test]
+    fn la_puerta_pega_si_la_generacion_del_pegado_es_la_vigente() {
+        assert_eq!(
+            ayudante_para_pegar(true, false, 2, 2, Some(Ayudante::Wtype)),
+            Some(Ayudante::Wtype)
+        );
+        assert_eq!(
+            ayudante_para_pegar(true, false, 2, 2, Some(Ayudante::Ydotool)),
+            Some(Ayudante::Ydotool)
+        );
+    }
+
+    #[test]
+    fn la_puerta_no_pega_con_una_generacion_que_no_es_la_vigente_aunque_sea_mayor() {
+        assert_eq!(
+            ayudante_para_pegar(true, false, 3, 2, Some(Ayudante::Wtype)),
+            None
+        );
+    }
+
+    #[test]
+    fn la_generacion_vigente_no_salva_a_un_pegado_descartado_o_apagado() {
+        assert_eq!(
+            ayudante_para_pegar(true, true, 2, 2, Some(Ayudante::Wtype)),
+            None
+        );
+        assert_eq!(
+            ayudante_para_pegar(false, false, 2, 2, Some(Ayudante::Wtype)),
+            None
         );
     }
 

@@ -174,7 +174,12 @@ export function esconder(): Promise<void> {
  * (`wtype`/`ydotool`) instalado, no hace nada y el texto queda igual copiado,
  * que es el comportamiento de siempre. Por eso no devuelve nada ni se espera un
  * resultado: es un extra sobre el copiar, nunca lo reemplaza.
+ *
+ * Lleva la `generacion` de la apertura en que se eligió la fila (la que trajo el
+ * evento `prism:mostrada`): el backend sólo inyecta si sigue siendo la vigente,
+ * así que descartar y reabrir con la copia en vuelo invalida el pegado de la
+ * interacción previa (#108).
  */
-export function pegarEnFoco(): Promise<void> {
-	return invoke<void>('pegar_en_foco');
+export function pegarEnFoco(generacion: number): Promise<void> {
+	return invoke<void>('pegar_en_foco', { generacion });
 }

@@ -402,11 +402,19 @@ pub async fn ejecutar_fila(
 /// pegar caería en la ventana equivocada. El descarte lo registra `ventana` en
 /// el hilo principal, antes de que la interfaz pida pegar, así que para cuando
 /// se consulta acá ya está asentado (#84, hallazgo de revisión).
+///
+/// Tampoco pega si la apertura cambió: `generacion` es la de la apertura en que
+/// la interfaz eligió la fila, y sólo se inyecta si sigue siendo la vigente. Una
+/// reapertura con la copia en vuelo sube la generación y limpia la marca de
+/// descarte en el mismo paso; sin esta comprobación ese pegado caería en la
+/// ventana que tuviera el foco tras reabrir (#108).
 #[tauri::command]
-pub fn pegar_en_foco(estado: State<'_, Estado>) {
+pub fn pegar_en_foco(estado: State<'_, Estado>, generacion: u64) {
     if let Some(ayudante) = crate::pegar::ayudante_para_pegar(
         estado.pegar_en_foco,
         crate::ventana::hubo_descarte(),
+        generacion,
+        crate::ventana::generacion(),
         crate::pegar::Ayudante::detectar(),
     ) {
         ayudante.inyectar();
