@@ -402,15 +402,36 @@ pub async fn ejecutar_fila(
 /// pegar caería en la ventana equivocada. El descarte lo registra `ventana` en
 /// el hilo principal, antes de que la interfaz pida pegar, así que para cuando
 /// se consulta acá ya está asentado (#84, hallazgo de revisión).
+///
+/// Tampoco pega si la apertura cambió: `generacion` es la de la apertura en que
+/// la interfaz eligió la fila, y sólo se inyecta si sigue siendo la vigente. Una
+/// reapertura con la copia en vuelo sube la generación y limpia la marca de
+/// descarte en el mismo paso; sin esta comprobación ese pegado caería en la
+/// ventana que tuviera el foco tras reabrir (#108).
 #[tauri::command]
-pub fn pegar_en_foco(estado: State<'_, Estado>) {
+pub fn pegar_en_foco(estado: State<'_, Estado>, generacion: u64) {
     if let Some(ayudante) = crate::pegar::ayudante_para_pegar(
         estado.pegar_en_foco,
         crate::ventana::hubo_descarte(),
+        generacion,
+        crate::ventana::generacion(),
         crate::pegar::Ayudante::detectar(),
     ) {
-        ayudante.inyectar();
+        ayudante.inyectar(generacion);
     }
+}
+
+/// La generación de la apertura vigente (ver `ventana::GENERACION`).
+///
+/// La interfaz la consulta una vez al montar, justo después de registrar el
+/// manejador de `prism:mostrada`: si la ventana se mostró al arrancar —el atajo
+/// levantó el proceso— el evento de esa primera apertura salió antes de que
+/// hubiera quién lo escuchara, y sin esto la interfaz se quedaría con la
+/// generación 0 y el primer pegado no caería nunca. Con esto arranca sincronizada
+/// (#108).
+#[tauri::command]
+pub fn generacion_apertura() -> u64 {
+    crate::ventana::generacion()
 }
 
 /// Le manda `SIGTERM` al proceso cuyo PID llega como texto —es el `id` de la
@@ -1146,5 +1167,10 @@ mod tests {
         assert_eq!(acciones.len(), 1);
         assert_eq!(acciones[0].id, "copiar-direccion");
         assert_eq!(acciones[0].dato, "https://vasak.net.ar");
+    }
+
+    #[test]
+    fn generacion_apertura_expone_la_generacion_de_la_ventana() {
+        assert_eq!(generacion_apertura(), crate::ventana::generacion());
     }
 }

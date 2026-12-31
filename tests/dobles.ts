@@ -46,6 +46,14 @@ export function useConfigStore() {
  */
 const respuestas = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
 
+/**
+ * Lo que contesta un comando cuando la prueba no dijo nada.
+ *
+ * `generacion_apertura` se pide en cada montaje: sin un número, el lanzador
+ * mezclaría `undefined` con la generación y la dejaría en NaN.
+ */
+const porOmision: Record<string, unknown> = { generacion_apertura: 0 };
+
 /** Lo que se le pidió al backend, en orden. */
 export const loQueSePidio: { comando: string; args: Record<string, unknown> }[] = [];
 
@@ -59,14 +67,18 @@ export function contestar(
 export async function invoke(comando: string, args: Record<string, unknown> = {}) {
 	loQueSePidio.push({ comando, args });
 	const como = respuestas.get(comando);
-	return como ? await como(args) : undefined;
+	if (como) return await como(args);
+	return porOmision[comando];
 }
 
-const oyentes = new Map<string, Set<() => unknown>>();
+const oyentes = new Map<string, Set<(evento: { payload: any }) => unknown>>();
 
-export async function listen(nombre: string, manejador: () => unknown) {
-	const suyos = oyentes.get(nombre) ?? new Set<() => unknown>();
-	suyos.add(manejador);
+export async function listen<T = unknown>(
+	nombre: string,
+	manejador: (evento: { payload: T }) => unknown
+) {
+	const suyos = oyentes.get(nombre) ?? new Set<(evento: { payload: any }) => unknown>();
+	suyos.add(manejador as (evento: { payload: any }) => unknown);
 	oyentes.set(nombre, suyos);
 	return () => {
 		suyos.delete(manejador);
@@ -74,9 +86,9 @@ export async function listen(nombre: string, manejador: () => unknown) {
 }
 
 /** Emite un evento del escritorio y espera a que lo atiendan. */
-export async function emitir(nombre: string) {
+export async function emitir(nombre: string, payload?: unknown) {
 	for (const manejador of [...(oyentes.get(nombre) ?? [])]) {
-		await manejador();
+		await manejador({ payload });
 	}
 }
 

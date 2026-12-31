@@ -31,6 +31,7 @@ import {
 	elegir as chooseInBackend,
 	ejecutarSecundaria,
 	esconder,
+	generacionApertura,
 	pegarEnFoco,
 	fijar as pinInBackend,
 	puedeFijarse,
@@ -138,6 +139,13 @@ let accionesGen = 0;
  *  así que cada elección recuerda su número y sólo pega si sigue siendo la
  *  última; sin esto dos Enter sobre una fila que copia pegarían dos veces. */
 let pasteGen = 0;
+/** La generación de la apertura vigente, tal como la manda `prism:mostrada`
+ *  (#108). Cada elección recuerda la suya y se la pasa al pegado; el backend sube
+ *  esta generación en cada reapertura, así que descartar y reabrir con la copia
+ *  en vuelo invalida el pegado de la interacción previa aunque la marca de
+ *  descarte se haya limpiado. Es el par del `pasteGen`, pero contra el ciclo de
+ *  vida de la ventana y no contra un segundo Enter. */
+let openGen = 0;
 
 async function runQuery(text: string) {
 	const mine = ++queryNumber;
@@ -273,6 +281,10 @@ async function choose(index: number) {
 	// Esta elección reclama el pegado: si entra otra antes de que ésta resuelva,
 	// aquélla se queda con la última generación y el pegado de ésta se descarta.
 	const miPaste = ++pasteGen;
+	// Y recuerda la apertura en que ocurre: si la barra se descarta y reabre con
+	// la copia en vuelo, la generación vigente sube y el backend no inyecta este
+	// pegado en la ventana que quede enfocada tras reabrir (#108).
+	const miApertura = openGen;
 
 	let copio = false;
 	try {
@@ -294,7 +306,7 @@ async function choose(index: number) {
 	// un segundo Enter abrió otra, que se queda con el pegado. El backend decide si
 	// hay con qué pegar —el toggle y el ayudante— y si la barra no se descartó en
 	// el medio; si no, el texto ya quedó copiado, como siempre.
-	if (copio && miPaste === pasteGen) await pegarEnFoco();
+	if (copio && miPaste === pasteGen) await pegarEnFoco(miApertura);
 }
 
 /**
@@ -550,6 +562,35 @@ onMounted(async () => {
 	await nextTick();
 	field.value?.focus();
 
+	// El manejador de las apariciones va primero, antes de cualquier otro await: si
+	// la ventana se mostró al arrancar —el atajo levantó el proceso—, el evento de
+	// esa apertura pudo salir ya, y cuanto antes esté el oyente menos se pierde. El
+	// foco hay que ponerlo de nuevo en cada aparición: la superficie estuvo
+	// escondida y el campo lo perdió. El dato del evento es la generación de esta
+	// apertura (#108): se recuerda para atar a ella el pegado que se pida, de modo
+	// que un pegado de una apertura anterior no caiga tras reabrir.
+	stopShownListener = await listen<number>('prism:mostrada', async (evento) => {
+		openGen = evento.payload;
+		reset();
+		await nextTick();
+		field.value?.focus();
+	});
+
+	// Y se sincroniza la generación con el backend: si la ventana se mostró al
+	// arrancar, el evento de esa primera apertura salió antes de que este oyente
+	// existiera, y sin esto la interfaz se quedaría en 0 y el primer pegado no
+	// caería (#108). `max` no pisa una generación más nueva que un evento haya
+	// traído mientras este pedido estaba en vuelo.
+	try {
+		// El valor del backend va a una constante antes del `max`: si se leyera
+		// `openGen` como operando de `max` se evaluaría ANTES de resolver el await,
+		// y un `prism:mostrada` llegado mientras tanto quedaría pisado.
+		const delBackend = await generacionApertura();
+		openGen = Math.max(openGen, delBackend);
+	} catch (error) {
+		console.error('No se pudo sincronizar la generación de apertura', error);
+	}
+
 	// Una vez: los prefijos no cambian mientras la sesión vive (un cambio desde
 	// Ajustes vale en la siguiente, como las secciones). Si el pedido falla, la
 	// ayuda queda con la plantilla cruda y el reemplazo web sin prefijo —peor que
@@ -561,14 +602,6 @@ onMounted(async () => {
 	}
 
 	stopCatalogListener = await listen('catalogo-cambiado', () => runQuery(query.value));
-
-	// Cada vez que la ventana aparece. El foco hay que ponerlo de nuevo: la
-	// superficie estuvo escondida y el campo lo perdió.
-	stopShownListener = await listen('prism:mostrada', async () => {
-		reset();
-		await nextTick();
-		field.value?.focus();
-	});
 });
 
 onBeforeUnmount(() => {
