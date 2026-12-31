@@ -1168,4 +1168,9 @@ mod tests {
         assert_eq!(acciones[0].id, "copiar-direccion");
         assert_eq!(acciones[0].dato, "https://vasak.net.ar");
     }
+
+    #[test]
+    fn generacion_apertura_expone_la_generacion_de_la_ventana() {
+        assert_eq!(generacion_apertura(), crate::ventana::generacion());
+    }
 }

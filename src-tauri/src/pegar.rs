@@ -139,7 +139,7 @@ impl Ayudante {
         let mut comando = self.comando_pegar();
         std::thread::spawn(move || {
             std::thread::sleep(ASENTAMIENTO);
-            if crate::ventana::generacion() != generacion {
+            if !sigue_vigente(generacion) {
                 return;
             }
             if let Ok(mut hijo) = comando.spawn() {
@@ -179,6 +179,17 @@ pub fn ayudante_para_pegar(
     } else {
         None
     }
+}
+
+/// Si `generacion` sigue siendo la de la apertura vigente de la ventana (#108).
+///
+/// El recheck que `inyectar` hace tras el asentamiento: una reapertura en esos
+/// milisegundos sube la vigente y el foco ya no es el de antes, así que no se
+/// pega. Separado del hilo —que sólo aporta el asentamiento y el spawn— para
+/// dejar la decisión cubierta por pruebas, como `comando_pegar` dejó cubierto el
+/// armado del comando y `ayudante_para_pegar` la puerta del opt-in.
+fn sigue_vigente(generacion: u64) -> bool {
+    crate::ventana::generacion() == generacion
 }
 
 /// El PATH del entorno, o vacío si no está.
@@ -523,5 +534,12 @@ mod tests {
         let ruta = dir.0.join("vasak.conf");
         std::fs::write(&ruta, r#"{"launcher":{"pasteOnFocus":false}}"#).unwrap();
         assert!(!desde_ruta(&ruta));
+    }
+
+    #[test]
+    fn sigue_vigente_solo_con_la_generacion_de_la_apertura_vigente() {
+        let vigente = crate::ventana::generacion();
+        assert!(sigue_vigente(vigente));
+        assert!(!sigue_vigente(vigente.wrapping_add(1)));
     }
 }
